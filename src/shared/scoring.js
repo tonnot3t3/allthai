@@ -8,8 +8,10 @@
 const MULTIPLIERS = [1.0, 0.8, 0.6, 0.4];      // cards opened: 1 (free), 2, 3, 4
 const CORRECT_BASE = 1000;
 const DISTANCE_SCALE_KM = 150;                  // 25 km ≈ 846 · 100 km ≈ 513 · 300 km ≈ 135
-const DAILY_COUNT = 5;
+const DAILY_COUNT = 1;                          // one puzzle a day, the same for everybody
 const DAY0_UTC = Date.UTC(2026, 10, 5);         // day 0 of the daily rotation (Asia/Bangkok)
+const PUZZLE_DAY0_UTC = Date.UTC(2026, 11, 29); // ปริศนา #1 (first day in the claude.ai app)
+const ROOM_COUNT = 5;                           // questions in a room / duel game
 
 function multiplierFor(cardsOpened) {
   const n = Math.max(1, Math.min(MULTIPLIERS.length, cardsOpened | 0));
@@ -51,6 +53,19 @@ function dayIndex(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return Math.round((Date.UTC(y, m - 1, d) - DAY0_UTC) / 86400000);
 }
+// ปริศนาวันนี้ #N
+function puzzleNo(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return Math.max(1, Math.round((Date.UTC(y, m - 1, d) - PUZZLE_DAY0_UTC) / 86400000) + 1);
+}
+// Days in a row with a finished daily puzzle, ending today (or yesterday when today is not played yet).
+function streakDays(doneDates, todayStr) {
+  const set = new Set(doneDates);
+  const step = s => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10); };
+  let day = set.has(todayStr) ? todayStr : step(todayStr), n = 0;
+  while (set.has(day)) { n++; day = step(day); }
+  return n;
+}
 function bangkokDayStartMs(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return Date.UTC(y, m - 1, d) - 7 * 3600000;
@@ -84,6 +99,41 @@ function shareText({ dateLabel, total, max, results, url }) {
   return 'ออลไทย ' + dateLabel + ' — ' + total.toLocaleString('en-US') + ' / ' + max.toLocaleString('en-US') + '\n' +
     results.map(distanceMark).join('') + (url ? '\n' + url : '');
 }
+// Daily puzzle share: colours only, never the answer. 🟦 = a clue card opened, ⬜ = left closed.
+function dailyShareText({ no, dateLabel, result, cardsTotal, streak, url }) {
+  const r = result;
+  const what = r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : 'ห่าง ' + fmtKm(r.km) + ' กม.';
+  const cards = Array.from({ length: cardsTotal || 4 }, (_, i) => (i < (r.cards || 1) ? '🟦' : '⬜')).join('');
+  return 'ออลไทย #' + no + ' · ' + dateLabel + '\n' +
+    distanceMark(r) + ' ' + what + ' · ' + (r.score || 0).toLocaleString('en-US') + '/1,000\n' +
+    'การ์ด ' + cards + (streak > 1 ? '\n🔥 เล่นต่อเนื่อง ' + streak + ' วัน' : '') + (url ? '\n' + url : '');
+}
+// Room / duel standings: total score, then less answer time.
+function rankRoom(entries) {
+  return entries.slice().sort((a, b) => ((b.score || 0) - (a.score || 0)) || ((a.timeMs || 0) - (b.timeMs || 0)));
+}
+
+// Typed answers: 'หล่มสัก', 'อ.หล่มสัก', 'lom sak', or a province name ('เพชรบูรณ์' lists its districts).
+// list: [{ id, n (Thai name), en, pn (province name) }]
+const normName = s => String(s || '').toLowerCase().replace(/\s+/g, '').replace(/^(อำเภอ|กิ่งอำเภอ|อ\.|เขต|amphoe|khet|district)/, '');
+function matchDistricts(list, query, limit) {
+  const q = normName(query);
+  if (!q) return [];
+  const hits = [];
+  for (const d of list) {
+    const n = normName(d.n), en = normName(d.en), pn = normName(d.pn);
+    let rank = -1;
+    if (n === q) rank = 0;
+    else if (n.startsWith(q)) rank = 1;
+    else if (n.includes(q)) rank = 2;
+    else if (en && en.startsWith(q)) rank = 3;
+    else if (pn && (n + pn).startsWith(q.replace(/จังหวัด|จ\./g, ''))) rank = 2;      // 'จอมทอง เชียงใหม่'
+    else if (pn && (pn.startsWith(q) || (q.length >= 3 && pn.includes(q)))) rank = 4;
+    if (rank >= 0) hits.push({ d, rank });
+  }
+  hits.sort((a, b) => (a.rank - b.rank) || (a.d.n.length - b.d.n.length) || a.d.n.localeCompare(b.d.n, 'th'));
+  return hits.slice(0, limit || 6).map(h => h.d);
+}
 
 // Daily: total score, then less time on the answer screens wins.
 function rankDaily(entries) {
@@ -100,13 +150,14 @@ function rankUnlimited(entries, minRounds) {
 const BLOCKED_NAME_PARTS = ['ควย', 'เหี้ย', 'สัส', 'เย็ด', 'แตด', 'อีดอก', 'ระยำ', 'ชาติหมา', 'fuck', 'shit', 'bitch', 'cunt', 'dick', 'pussy', 'nigg'];
 // Basic nickname filter. Returns the cleaned name, '' for empty, or null when blocked.
 function cleanNickname(raw) {
-  const s = String(raw || '').replace(/[<>"'`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+  // control, zero-width and bidi characters out first: names show in the board and in other players' rooms
+  const s = String(raw || '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/[<>"'`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
   if (!s) return '';
   const flat = s.toLowerCase().replace(/[\s._\-]/g, '');
   return BLOCKED_NAME_PARTS.some(w => flat.includes(w)) ? null : s;
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { MULTIPLIERS, DAILY_COUNT, DISTANCE_SCALE_KM, multiplierFor, haversineKm, distanceBase, scoreAnswer, fmtKm, bangkokDate, dayIndex,
-    dailySet, distanceMark, shareText, rankDaily, rankUnlimited, cleanNickname };
+  module.exports = { MULTIPLIERS, DAILY_COUNT, ROOM_COUNT, DISTANCE_SCALE_KM, multiplierFor, haversineKm, distanceBase, scoreAnswer, fmtKm, bangkokDate, dayIndex,
+    puzzleNo, streakDays, dailySet, distanceMark, shareText, dailyShareText, rankDaily, rankRoom, rankUnlimited, cleanNickname, matchDistricts };
 }

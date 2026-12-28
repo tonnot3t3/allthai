@@ -247,6 +247,16 @@ function createMapView(panel, data) {
     zoomOut: () => zoomAt(1 / 1.8, W / 2, H / 2),
     reset: () => { k = 1; tx = 0; ty = 0; apply(); },
     clear: () => select(null),
+    select: id => select(id),
+    // zoom so a district fills about a third of the view, centred
+    focus: id => {
+      const d = data.districts.find(x => x.id === id);
+      if (!d) return;
+      const [x0, y0, x1, y1] = d.bbox, bw = Math.max(1, x1 - x0), bh = Math.max(1, y1 - y0);
+      k = Math.min(24, Math.max(1, Math.min(W / (bw * 3), H / (bh * 3))));
+      tx = W / 2 - (x0 + bw / 2) * k; ty = H / 2 - (y0 + bh / 2) * k;
+      clamp(); apply();
+    },
     refreshLabels,
     onSelect: fn => { onSelect = fn; },
     state: () => ({ k, tx, ty })
@@ -329,7 +339,7 @@ async function pushDaily(date) {
   try {
     const cur = await DB.db.doc('daily/' + DB.uid).get();
     if (!(cur.exists && cur.data().date === date)) {
-      dbSet('daily/' + DB.uid, { date, name: rec.name || playerName(), score: rec.total, timeMs: rec.timeMs, scores: rec.results.map(r => r.score), at: Date.now() });
+      dbSet('daily/' + DB.uid, { date, no: puzzleNo(date), name: rec.name || playerName(), score: rec.total, timeMs: rec.timeMs, scores: rec.results.map(r => r.score), at: Date.now() });
     }
     rec.pushed = true; save();
   } catch (e) { /* retry on next visit */ }
@@ -351,6 +361,269 @@ function stat(kind, payload) {
   }
   s.updatedAt = Date.now();
   dbSet('stats/' + DB.uid, JSON.parse(JSON.stringify(s)));
+}
+
+/* ---------- online in claude.ai: ดวล 1v1 + ห้องเล่นกับเพื่อน ----------
+   The artifact's room capability reaches people who have the app open right now: members and people the owner
+   invited by email (a public link or a signed-out visitor cannot connect). Viewers may only set presence, so the
+   whole protocol is presence: the host's presence carries the game (question ids), every player's presence carries
+   their progress. Nothing is stored; a reload leaves the room. Presence is display data, never authority. */
+const ON = { room: null, named: null, kind: null, code: '', host: false, hostPeer: null, game: null, startedId: null, prog: null,
+  seek: null, partner: null, seekT: 0, joinT: 0, offPeers: null, live: '' };
+const CODE_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
+const randCode = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => CODE_CHARS[b % CODE_CHARS.length]).join('');
+function hashStr(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
+const viewersOf = list => (list || []).filter(p => p.kind === 'viewer');
+const meIn = list => { const me = (list || []).find(p => p.isMe && p.sameTab); return me ? me.peer : null; };
+function peerNick(p) {
+  const raw = p && p.presence && typeof p.presence.nick === 'string' ? p.presence.nick.slice(0, 40) : '';
+  return (raw && cleanNickname(raw)) || 'ผู้เล่น';
+}
+function onlineMsg(t) { $('on-msg').textContent = t || ''; }
+function onlineOff() {
+  ON.room = null;
+  $('online-row').hidden = true;
+  const n = $('online-note'); n.hidden = false;
+  n.textContent = 'ดวล 1v1 และเล่นกับเพื่อน: ใช้ได้เมื่อเจ้าของแอปเชิญบัญชีของคุณ · ลิงก์สาธารณะเล่นได้ทุกโหมดยกเว้นออนไลน์';
+}
+async function initOnline() {
+  const c = window.claude;
+  if (!c || typeof c.use !== 'function') return;            // GitHub Pages / local preview: no online play
+  const n = $('online-note'); n.hidden = false; n.textContent = 'กำลังเชื่อมต่อโหมดออนไลน์…';
+  let room = null;
+  try { room = await c.use('room'); } catch (e) { room = null; }
+  if (!room) { onlineOff(); return; }
+  ON.room = room;
+  room.onConnection(ok => { if (ok && ON.room) { $('online-row').hidden = false; n.hidden = true; } }, onlineOff);
+  room.onPeers(onLobby, onlineOff);
+  lobbyPresence();
+}
+function lobbyPresence() { if (ON.room) ON.room.presence({ nick: playerName(), seek: ON.seek, with: ON.partner }).catch(() => {}); }
+function onlineNick() { lobbyPresence(); if (ON.named) ON.named.presence({ nick: playerName() }).catch(() => {}); }
+// Matchmaking among people seeking a duel. Everyone prefers whoever chose them, else the longest-waiting free seeker;
+// a pair holds when both presences point at each other. Both pages then join the room named from both peer labels,
+// and keep their lobby seek until they see each other there (so a slow partner still sees the handshake).
+function onLobby(change) {
+  const peers = viewersOf(change.peers);
+  if (current === 's-online') $('on-who').textContent = 'ชื่อของคุณในเกม: ' + playerName() + ' · เปิดแอปอยู่ตอนนี้ ' + peers.length + ' คน';
+  if (!ON.seek || ON.named) return;
+  const me = meIn(peers);
+  if (!me) return;
+  const others = peers.filter(p => p.peer !== me && p.presence && p.presence.seek && typeof p.presence.seek.since === 'number')
+    .sort((x, y) => (x.presence.seek.since - y.presence.seek.since) || (x.peer < y.peer ? -1 : 1));
+  $('on-seek-msg').textContent = others.length ? 'เจอผู้เล่น กำลังจับคู่…' : 'กำลังหาคู่… (ยังไม่มีคนรอ)';
+  const pick = others.find(p => p.presence.with === me) || others.find(p => !p.presence.with || p.presence.with === p.peer);
+  const next = pick ? pick.peer : null;
+  if (next !== ON.partner) { ON.partner = next; lobbyPresence(); }
+  if (pick && pick.presence.with === me) matched(me, pick.peer);   // they chose me and I hold them: go
+}
+function matched(me, other) {
+  clearTimeout(ON.seekT);
+  const pair = [me, other].sort();
+  joinGame('duel', 'd-' + hashStr(pair.join('|')), me === pair[0], pair[0]);
+}
+function startSeek() {
+  if (!ON.room) return;
+  onlineMsg('');
+  ON.seek = { since: Date.now() }; ON.partner = null; lobbyPresence();
+  $('on-seek').hidden = true; $('on-seeking').hidden = false; $('on-seek-msg').textContent = 'กำลังหาคู่…';
+  clearTimeout(ON.seekT);
+  ON.seekT = setTimeout(() => { if (ON.seek && !ON.named) { stopSeek(); onlineMsg('ยังไม่มีใครรอดวลตอนนี้ ลองสร้างห้องแล้วส่งรหัสให้เพื่อน'); } }, 90000);
+}
+function stopSeek() {
+  clearTimeout(ON.seekT);
+  const was = ON.seek || ON.partner;
+  ON.seek = null; ON.partner = null;
+  if (was) lobbyPresence();
+  $('on-seek').hidden = false; $('on-seeking').hidden = true;
+}
+async function joinGame(kind, name, host, hostPeer) {
+  if (!ON.room) return false;
+  await leaveGame();
+  let r;
+  try { r = await ON.room.join(name); }
+  catch (e) {
+    stopSeek(); show('s-online');
+    onlineMsg(e && e.code === 'not_permitted' ? 'บัญชีนี้ยังเข้าห้องออนไลน์ไม่ได้' : e && e.code === 'invalid_argument' ? 'รหัสห้องไม่ถูกต้อง' : 'เข้าห้องไม่สำเร็จ ลองใหม่อีกครั้ง');
+    return false;
+  }
+  Object.assign(ON, { named: r, kind, code: name.slice(2), host, hostPeer: hostPeer || null, game: null, startedId: null, prog: null, live: '' });
+  r.presence({ nick: playerName(), host, game: null, prog: null }).catch(() => {});
+  ON.offPeers = r.onPeers(onRoomPeers, () => { if (ON.named === r) { toast('หลุดจากห้อง'); leaveGame().then(() => show('s-online')); } });
+  renderRoom();
+  show('s-room');
+  if (kind === 'duel' || !host) {
+    clearTimeout(ON.joinT);
+    ON.joinT = setTimeout(async () => {
+      if (ON.named !== r) return;
+      const vs = viewersOf(r.peers());
+      const ok = kind === 'duel' ? vs.some(p => !(p.isMe && p.sameTab)) : vs.some(p => p.peer === ON.hostPeer);
+      if (ok) return;
+      await leaveGame(); stopSeek(); show('s-online');
+      onlineMsg(kind === 'duel' ? 'คู่ดวลหลุดไปก่อนเริ่ม ลองหาคู่ใหม่' : 'ไม่พบห้อง ' + ON.code.toUpperCase() + ' หรือเจ้าของห้องออกไปแล้ว');
+    }, 8000);
+  }
+  return true;
+}
+async function leaveGame() {
+  clearTimeout(ON.joinT);
+  if (ON.offPeers) { try { ON.offPeers(); } catch (e) { /* closed already */ } ON.offPeers = null; }
+  const r = ON.named;
+  Object.assign(ON, { named: null, kind: null, host: false, hostPeer: null, game: null, startedId: null, prog: null, live: '' });
+  $('countdown').hidden = true;
+  if (G && G.mode === 'room') { stopTimer(); closeSheet(); G = null; }
+  if (r) { try { await r.leave(); } catch (e) { /* gone already */ } }
+}
+function hostStart() {
+  if (!ON.named || !ON.host || !QS.length) return;
+  // keep today's puzzle out of room games so a duel never spoils it
+  const todays = new Set(todaySet().map(q => q.id)), pool = QS.filter(q => !todays.has(q.id));
+  const qids = shuffle(pool.length >= ROOM_COUNT ? pool : QS).slice(0, Math.min(ROOM_COUNT, QS.length)).map(q => q.id);
+  ON.named.presence({ game: { id: randCode(6), qids } }).catch(() => toast('เริ่มเกมไม่สำเร็จ ลองอีกครั้ง'));
+}
+function onRoomPeers(change) {
+  const vs = viewersOf(change.peers);
+  const me = meIn(vs);
+  if (!ON.hostPeer) {
+    if (ON.host) ON.hostPeer = me;
+    else { const h = vs.filter(p => p.presence && p.presence.host).sort((x, y) => (x.peer < y.peer ? -1 : 1))[0]; if (h) ON.hostPeer = h.peer; }
+  }
+  const hostP = vs.find(p => p.peer === ON.hostPeer);
+  const others = vs.filter(p => p.peer !== me);
+  if (ON.kind === 'duel' && others.length) {
+    clearTimeout(ON.joinT);
+    if (ON.seek || ON.partner) stopSeek();                     // both made it into the duel room
+    if (ON.host && !ON.startedId && !ON.game) hostStart();
+  } else if (hostP) clearTimeout(ON.joinT);
+  const g = hostP && hostP.presence.game;
+  if (g && typeof g.id === 'string' && Array.isArray(g.qids) && g.id.slice(0, 12) !== ON.startedId) {
+    ON.startedId = g.id.slice(0, 12);
+    ON.game = { id: ON.startedId, qids: g.qids.filter(x => typeof x === 'string').slice(0, 10) };
+    beginRoomGame();
+  }
+  ON.live = liveLine(vs);
+  if (current === 's-room') renderRoom();
+  else if (G && G.mode === 'room') { if (current === 's-question') $('q-meta').textContent = ON.live; if (current === 's-reveal') $('rv-who').textContent = ON.live; }
+}
+function roomRows(vs) {
+  const gid = ON.game && ON.game.id, n = ON.game ? ON.game.qids.length : ROOM_COUNT;
+  return vs.map(p => {
+    const pr = p.presence && p.presence.prog, cur = pr && pr.gid === gid ? pr : null;
+    return { name: peerNick(p), me: p.isMe && p.sameTab, host: p.peer === ON.hostPeer,
+      n: cur ? Math.max(0, Math.min(n, cur.n | 0)) : 0, score: cur ? Math.max(0, Math.min(n * 1000, +cur.score || 0)) : 0,
+      timeMs: cur ? Math.max(0, +cur.timeMs || 0) : 0, marks: cur && typeof cur.marks === 'string' ? [...cur.marks].slice(0, 10).join('') : '', done: !!(cur && cur.done) };
+  });
+}
+function liveLine(vs) {
+  if (!ON.game) return '';
+  const rows = roomRows(vs), n = ON.game.qids.length;
+  const rivals = rows.filter(r => !r.me);
+  if (!rivals.length) return ON.kind === 'duel' ? 'คู่ดวลออกจากห้องแล้ว' : 'เล่นอยู่คนเดียวในห้อง';
+  if (ON.kind === 'duel') { const o = rivals[0]; return 'คู่ดวล ' + o.name + ' · ' + fmt(o.score) + ' คะแนน · ' + (o.done ? 'ตอบครบแล้ว' : 'ข้อ ' + o.n + '/' + n); }
+  if (rows.every(r => !r.n)) return 'ในห้อง ' + rows.length + ' คน · ยังไม่มีใครตอบ';
+  const lead = rankRoom(rows)[0];
+  return 'ในห้อง ' + rows.length + ' คน · นำอยู่: ' + (lead.me ? 'คุณ' : lead.name) + ' ' + fmt(lead.score);
+}
+function beginRoomGame() {
+  const list = ON.game.qids.map(id => QS.find(q => q.id === id)).filter(Boolean);
+  if (!list.length) { toast('คำถามของห้องไม่ตรงกับแอปนี้ ลองรีเฟรชหน้า'); return; }
+  if (G) { stopTimer(); closeSheet(); }
+  G = null;
+  ON.prog = { gid: ON.game.id, n: 0, score: 0, timeMs: 0, marks: '', done: false };
+  pushProg();
+  const cd = $('countdown'); let n = 3;
+  $('countdown-n').textContent = n;
+  $('countdown-msg').textContent = (ON.kind === 'duel' ? 'ดวล 1v1' : 'ห้อง ' + ON.code.toUpperCase()) + ' · ' + list.length + ' ข้อ · เริ่มพร้อมกัน';
+  cd.hidden = false;
+  const gid = ON.game.id;
+  const tick = () => {
+    if (!ON.game || ON.game.id !== gid) { cd.hidden = true; return; }
+    n--;
+    if (n > 0) { $('countdown-n').textContent = n; setTimeout(tick, 800); return; }
+    cd.hidden = true;
+    G = { mode: 'room', list, i: 0, results: [], cards: 1 };
+    nextQuestion();
+    if (ON.live) $('q-meta').textContent = ON.live;
+  };
+  setTimeout(tick, 800);
+}
+function pushProg() { if (ON.named && ON.prog) ON.named.presence({ nick: playerName(), prog: ON.prog }).catch(() => {}); }
+function roomAnswered() {
+  if (!ON.prog || !G) return;
+  ON.prog = { gid: ON.prog.gid, n: G.results.length, score: runTotal(), timeMs: G.results.reduce((s, r) => s + (r.timeMs || 0), 0),
+    marks: G.results.map(distanceMark).join(''), done: G.results.length >= G.list.length };
+  pushProg();
+}
+function showRoom() { renderRoom(); show('s-room'); }
+function renderRoom() {
+  if (!ON.named) return;
+  const duel = ON.kind === 'duel';
+  const vs = viewersOf(ON.named.peers());
+  const gid = ON.game && ON.game.id, n = ON.game ? ON.game.qids.length : ROOM_COUNT;
+  $('rm-title').textContent = duel ? 'ดวล 1v1' : 'ห้องเล่นกับเพื่อน';
+  $('rm-code-box').hidden = duel;
+  $('rm-code').textContent = ON.code.toUpperCase();
+  const rows = roomRows(vs);
+  const ranked = gid ? rankRoom(rows) : rows;
+  const allDone = !!gid && ranked.length > 0 && ranked.every(r => r.done);
+  const lead = ranked[0], hostHere = vs.some(p => p.peer === ON.hostPeer);
+  $('rm-status').textContent = !gid
+    ? (duel ? (rows.length > 1 ? 'จับคู่แล้ว กำลังเริ่ม…' : 'รอคู่ดวลเข้าห้อง…') : ON.host ? 'ส่งรหัสให้เพื่อน แล้วกดเริ่มเกม · ในห้อง ' + rows.length + ' คน' : hostHere ? 'รอเจ้าของห้องกดเริ่ม · ในห้อง ' + rows.length + ' คน' : 'กำลังหาเจ้าของห้อง…')
+    : allDone ? 'จบเกมแล้ว · ' + (rows.length < 2 ? 'เล่นคนเดียว' : lead.me ? 'คุณชนะ!' : 'ผู้ชนะ: ' + lead.name) + (!ON.host && !hostHere ? ' · เจ้าของห้องออกไปแล้ว' : '')
+    : (duel && rows.length < 2 ? 'คู่ดวลออกจากห้องแล้ว · เล่นต่อให้จบได้' : 'กำลังเล่น ' + n + ' ข้อ · คะแนนอัปเดตสด');
+  const t = $('rm-table'); t.innerHTML = '';
+  const head = document.createElement('tr');
+  ['อันดับ', 'ผู้เล่น', 'คะแนน', 'ข้อ'].forEach((h, i) => { const th = document.createElement('th'); th.textContent = h; if (i > 1) th.className = 'r'; head.appendChild(th); });
+  t.appendChild(head);
+  ranked.forEach((r, i) => {
+    const tr = document.createElement('tr'); if (r.me) tr.className = 'me';
+    const who = r.name + (r.me ? ' (คุณ)' : '') + (r.host && !duel ? ' · เจ้าของห้อง' : '');
+    [gid ? String(i + 1) : '–', who, gid ? fmt(r.score) : '–', gid ? (r.done ? 'ครบ' : r.n + '/' + n) : 'พร้อม'].forEach((c, j) => {
+      const td = document.createElement('td'); td.textContent = c; if (j > 1) td.className = 'r'; tr.appendChild(td);
+    });
+    t.appendChild(tr);
+    if (gid && r.marks) { const tr2 = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 4; td.className = 'live'; td.textContent = r.marks; tr2.appendChild(td); t.appendChild(tr2); }
+  });
+  const mine = !!(G && G.mode === 'room' && ON.prog && gid && ON.prog.gid === gid);
+  $('rm-start').hidden = !(ON.host && ((!gid && !duel) || allDone));
+  $('rm-start').textContent = gid ? (duel ? 'ดวลอีกรอบ' : 'เล่นอีกรอบ') : 'เริ่มเกม';
+  $('rm-play').hidden = !(mine && G.i < G.list.length);
+  $('rm-play').textContent = mine && G.answered ? 'เล่นข้อต่อไป' : 'กลับไปเล่นต่อ';
+}
+async function joinByCode(e) {
+  if (e) e.preventDefault();
+  const code = $('on-code').value.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (code.length !== 5) { onlineMsg('ใส่รหัสห้อง 5 ตัว'); return; }
+  onlineMsg('');
+  stopSeek();
+  await joinGame('room', 'r-' + code, false);
+}
+function wireOnline() {
+  $('btn-duel').onclick = () => { onlineMsg(''); show('s-online'); startSeek(); };
+  $('btn-friends').onclick = () => { onlineMsg(''); stopSeek(); show('s-online'); $('on-code').focus(); };
+  $('on-back').onclick = () => { stopSeek(); goHome(); };
+  $('on-seek').onclick = startSeek;
+  $('on-cancel').onclick = stopSeek;
+  $('on-create').onclick = () => { stopSeek(); joinGame('room', 'r-' + randCode(5), true); };
+  $('on-join').addEventListener('submit', joinByCode);
+  $('rm-start').onclick = hostStart;
+  // resume: an unanswered question keeps its opened cards; after a reveal, go to the next question
+  $('rm-play').onclick = () => {
+    if (!G || G.mode !== 'room' || G.i >= G.list.length) return;
+    if (G.answered) nextQuestion(); else { renderQuestion(); show('s-question'); }
+    if (ON.live) $('q-meta').textContent = ON.live;
+  };
+  $('rm-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(ON.code.toUpperCase()); toast('คัดลอกรหัสห้องแล้ว'); } catch (err) { toast('รหัสห้อง: ' + ON.code.toUpperCase()); }
+  };
+  const leave = async () => {
+    const ok = await modal([Object.assign(document.createElement('h3'), { textContent: 'ออกจากห้อง?' }), para('ผลในห้องนี้จะหายไปเมื่อออก')], [{ label: 'อยู่ต่อ', value: false }, { label: 'ออกจากห้อง', value: true, primary: true }]);
+    if (!ok) return;
+    await leaveGame(); stopSeek();
+    show('s-online');
+  };
+  $('rm-back').onclick = leave;
+  $('rm-leave').onclick = leave;
 }
 
 /* ---------- game ---------- */
@@ -397,10 +670,11 @@ function nextQuestion() {
   renderQuestion();
   show('s-question');
 }
-const progressLabel = () => G.mode === 'daily' ? 'ข้อ ' + (G.i + 1) + '/' + G.list.length : 'ข้อที่ ' + (G.i + 1);
+const progressLabel = () => G.mode === 'daily' ? 'ปริศนาวันนี้ #' + puzzleNo(G.date) : G.mode === 'room' ? 'ข้อ ' + (G.i + 1) + '/' + G.list.length : 'ข้อที่ ' + (G.i + 1);
+const modeLabel = () => G.mode === 'daily' ? '' : G.mode === 'room' ? (ON.kind === 'duel' ? 'ดวล 1v1 · ' : 'ห้อง ' + ON.code.toUpperCase() + ' · ') : 'ไม่จำกัด · ';
 function renderQuestion() {
   const q = G.list[G.i];
-  $('q-pill').textContent = (G.mode === 'daily' ? 'โหมดรายวัน · ' : 'ไม่จำกัด · ') + progressLabel();
+  $('q-pill').textContent = modeLabel() + progressLabel();
   $('q-score').textContent = fmt(runTotal());
   $('q-meta').textContent = 'ผู้เล่น: ' + playerName();
   updateMult();
@@ -450,6 +724,49 @@ function openCard(n) {
   if ($('sheet-bg').classList.contains('on')) renderClues($('sheet-clues'), q);
 }
 
+let DLIST = null;
+const dlist = () => DLIST || (DLIST = MAP.districts.map(d => ({ id: d.id, n: d.n, en: d.en, pn: d.p === 'bangkok' ? 'กรุงเทพมหานคร' : provName(d.p) })));
+let suggIdx = 0;
+function renderSugg() {
+  const box = $('a-sugg'), inp = $('a-input');
+  const q = inp.value.trim();
+  box.innerHTML = '';
+  if (!q) { box.hidden = true; inp.setAttribute('aria-expanded', 'false'); return; }
+  const hits = matchDistricts(dlist(), q, 6);
+  suggIdx = Math.min(suggIdx, Math.max(0, hits.length - 1));
+  if (!hits.length) box.appendChild(para('ไม่พบอำเภอนี้ ลองพิมพ์สั้นลง หรือพิมพ์ชื่อจังหวัด', 'none'));
+  hits.forEach((d, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'option'); b.dataset.id = d.id;
+    b.setAttribute('aria-selected', String(i === suggIdx));
+    b.append(Object.assign(document.createElement('span'), { textContent: distName(DIST[d.id]) }), Object.assign(document.createElement('small'), { textContent: provLine(DIST[d.id]) }));
+    // pointerdown keeps the input focused (no blur) on touch screens
+    b.addEventListener('pointerdown', e => { e.preventDefault(); chooseTyped(d.id); });
+    b.addEventListener('click', () => chooseTyped(d.id));
+    box.appendChild(b);
+  });
+  box.hidden = false; inp.setAttribute('aria-expanded', 'true');
+}
+function chooseTyped(id) {
+  if (!G || G.answered || !DIST[id]) return;
+  const inp = $('a-input');
+  inp.value = distName(DIST[id]);
+  $('a-sugg').hidden = true; inp.setAttribute('aria-expanded', 'false');
+  mapView.select(id);
+  mapView.focus(id);
+}
+function onTypedKey(e) {
+  const box = $('a-sugg'), items = [...box.querySelectorAll('button[data-id]')];
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!items.length) return;
+    e.preventDefault();
+    suggIdx = (suggIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items.forEach((b, i) => b.setAttribute('aria-selected', String(i === suggIdx)));
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (items.length) chooseTyped(items[Math.min(suggIdx, items.length - 1)].dataset.id);
+    else if (G && G.sel && !$('a-confirm').disabled) finishAnswer(false);
+  } else if (e.key === 'Escape') { box.hidden = true; }
+}
 function setChoice(id) {
   const b = $('a-choice'), sub = $('a-choice-prov');
   if (id && DIST[id]) { b.textContent = distName(DIST[id]); sub.textContent = provLine(DIST[id]); b.classList.remove('none'); }
@@ -460,6 +777,7 @@ function goAnswer() {
   $('a-who').textContent = 'ผู้เล่น: ' + playerName();
   $('a-progress').textContent = progressLabel() + ' · คะแนน ' + fmt(runTotal());
   G.sel = null; mapView.clear(); mapView.reset(); setChoice(null);
+  $('a-input').value = ''; $('a-sugg').hidden = true; suggIdx = 0;
   show('s-answer');
   startTimer();
 }
@@ -490,6 +808,7 @@ function finishAnswer(timedOut) {
   const rec = resultRecord(q, res, guess, G.cards, ms, G.mode);
   G.results.push(rec);
   if (G.mode === 'daily') { S.daily[G.date].pending = null; }
+  else if (G.mode === 'room') roomAnswered();
   else { S.unl.total += rec.score; S.unl.rounds += 1; }
   save();
   stat('answer', rec);
@@ -524,9 +843,9 @@ function renderReveal(q, res, rec) {
   box.appendChild(para('ยิ่งใกล้ยิ่งได้มาก: ห่าง 25 กม. ≈ 846 · 100 กม. ≈ 513 · 300 กม. ≈ 135', 'curve-note'));
   miniMap($('rv-map'), q.answer, rec.guess);
   renderFacts(q);
-  const last = G.mode === 'daily' && G.i + 1 >= G.list.length;
-  $('rv-next').textContent = last ? 'ดูสรุปวันนี้' : 'เล่นต่อ';
-  $('rv-stop').textContent = G.mode === 'daily' ? (last ? 'กลับหน้าแรก' : 'พักไว้ก่อน') : 'เล่นแค่นี้';
+  const last = (G.mode === 'daily' || G.mode === 'room') && G.i + 1 >= G.list.length;
+  $('rv-next').textContent = G.mode === 'room' ? (last ? 'ดูผลในห้อง' : 'ข้อต่อไป') : last ? 'ดูสรุปปริศนา' : 'เล่นต่อ';
+  $('rv-stop').textContent = G.mode === 'room' ? 'ดูอันดับห้อง' : G.mode === 'daily' ? (last ? 'กลับหน้าแรก' : 'พักไว้ก่อน') : 'เล่นแค่นี้';
 }
 function renderFacts(q) {
   const r = q.reveal, art = $('rv-facts');
@@ -576,19 +895,22 @@ function stopUnlimited() {
 function renderSummary(date) {
   const rec = S.daily[date];
   const total = rec.results.reduce((s, r) => s + r.score, 0);
-  const max = Math.max(1, rec.results.length) * 1000;
-  $('sum-pill').textContent = 'โหมดรายวัน · ' + thaiDate(date, true);
+  const r = rec.results[0] || { timeout: true, score: 0, cards: 1, km: null };
+  const no = puzzleNo(date), st = streakDays(doneDays(), bangkokDate());
+  $('sum-pill').textContent = 'ปริศนาวันนี้ #' + no + ' · ' + thaiDate(date, true);
+  $('sum-title').textContent = r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ!' : 'ห่าง ' + fmtKm(r.km) + ' กม.';
   countUp($('sum-score'), total);
   const rank = DB.ready && Array.isArray(DB.daily) ? myRank('daily') : null;
-  $('sum-sub').textContent = 'จาก ' + fmt(max) + ' คะแนน' + (rank ? ' · อันดับวันนี้ ' + rank : '');
+  $('sum-sub').textContent = 'จาก 1,000 คะแนน' + (rank ? ' · อันดับวันนี้ ' + rank : '');
   const box = $('sum-cats'); box.innerHTML = '';
-  rec.results.forEach((r, i) => {
-    const d = document.createElement('div'); d.className = 'ln';
-    const a = document.createElement('span'); a.textContent = (i + 1) + '. ' + (r.topic || '') ;
-    const b = document.createElement('b'); b.textContent = distanceMark(r) + ' ' + (r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : fmtKm(r.km) + ' กม.') + ' · ' + fmt(r.score);
-    d.append(a, b); box.appendChild(d);
-  });
-  const text = shareText({ dateLabel: thaiDate(date), total, max, results: rec.results, url: SHARE_URL });
+  const line = (a, b, cls) => { const d = document.createElement('div'); d.className = 'ln'; const x = document.createElement('b'); x.textContent = b; if (cls) x.className = cls; d.append(Object.assign(document.createElement('span'), { textContent: a }), x); box.appendChild(d); };
+  const q0 = QS.find(x => x.id === r.qid);
+  line(r.topic || 'คำตอบ', q0 ? placeLine(q0.answer) : '–');
+  line('ผลของคุณ', distanceMark(r) + ' ' + (r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : 'ห่าง ' + fmtKm(r.km) + ' กม.'));
+  line('การ์ดที่เปิด', (r.cards || 1) + ' ใบ · ตัวคูณ ' + multiplierFor(r.cards || 1).toFixed(1));
+  line('เล่นต่อเนื่อง', st ? '🔥 ' + st + ' วัน' : '–', st > 1 ? 'streak' : '');
+  line('ปริศนาถัดไป', 'พรุ่งนี้ 00:00 น.');
+  const text = dailyShareText({ no, dateLabel: thaiDate(date), result: r, cardsTotal: q0 ? q0.cards.length : 4, streak: st, url: SHARE_URL });
   $('share-text').textContent = text;
   $('share-line').href = 'https://line.me/R/share?text=' + encodeURIComponent(text);
   $('share-fb').href = SHARE_URL ? 'https://www.facebook.com/sharer/sharer.php?u=' + encodeURIComponent(SHARE_URL) : 'https://www.facebook.com/';
@@ -619,7 +941,7 @@ function renderBoard() {
   $('tab-daily').classList.toggle('on', daily); $('tab-daily').setAttribute('aria-selected', String(daily));
   $('tab-unl').classList.toggle('on', !daily); $('tab-unl').setAttribute('aria-selected', String(!daily));
   $('b-rule').textContent = daily
-    ? 'คะแนนรวม ' + DAILY_N + ' ข้อของวันนี้ (เต็ม ' + fmt(DAILY_N * 1000) + ') · เท่ากันวัดที่เวลาบนหน้าตอบ · รีเซ็ตเที่ยงคืน'
+    ? 'ปริศนาวันนี้ #' + puzzleNo(bangkokDate()) + ' (เต็ม ' + fmt(DAILY_N * 1000) + ') · เท่ากันวัดที่เวลาบนหน้าตอบ · ข้อใหม่ทุกเที่ยงคืน'
     : 'คะแนนเฉลี่ยต่อข้อ ต้องเล่นอย่างน้อย 10 ข้อ · เท่ากันวัดที่จำนวนข้อ';
   const { rows, shared } = boardRows(boardTab);
   const meIdx = rows.findIndex(r => r.me);
@@ -658,11 +980,15 @@ function renderBoard() {
 }
 
 /* ---------- home + credits ---------- */
+const doneDays = () => Object.keys(S.daily).filter(d => S.daily[d] && S.daily[d].done);
 function refreshHome() {
-  const rec = S.daily[bangkokDate()];
-  const n = QS.length ? todaySet().length : DAILY_N;
-  $('daily-sub').textContent = n + ' ข้อ ชุดเดียวกันทุกคน';
-  $('daily-badge').textContent = !rec ? 'วันนี้' : rec.done ? 'ดูผลวันนี้' : 'ทำต่อ ข้อ ' + Math.min(n, (rec.results.length + 1)) + '/' + n;
+  const today = bangkokDate();
+  const rec = S.daily[today];
+  const st = streakDays(doneDays(), today);
+  $('daily-title').textContent = 'ปริศนาวันนี้ #' + puzzleNo(today);
+  $('daily-sub').textContent = (rec && rec.done ? 'เล่นแล้ว ' + fmt(rec.total) + ' คะแนน' : '1 ข้อ ชุดเดียวกันทุกคน · แชร์ผลไม่เฉลย') + (st ? ' · 🔥 ' + st + ' วันติด' : '');
+  $('daily-badge').textContent = !rec || (!rec.done && !rec.pending && !rec.results.length) ? 'เล่นเลย' : rec.done ? 'ดูผล' : 'ทำต่อ';
+  document.querySelectorAll('.room-n').forEach(e => { e.textContent = Math.max(1, Math.min(ROOM_COUNT, QS.length)); });
   const unverified = QS.filter(q => !q.verified_by).length;
   $('proto-note').textContent = !QS.length ? '' : unverified ? 'ต้นแบบเพื่อทดสอบ · มี ' + unverified + ' ข้อที่ยังรอทีมตรวจทาน' : 'ทุกข้อผ่านการตรวจของทีมแล้ว';
 }
@@ -821,9 +1147,16 @@ function wire() {
     const c = cleanNickname(nick.value);
     if (c === null) { $('nick-msg').textContent = 'ชื่อนี้ใช้ไม่ได้ ลองชื่ออื่น'; return; }
     $('nick-msg').textContent = ''; S.nick = c; save();
+    onlineNick();
   });
+  $('a-input').addEventListener('input', () => { suggIdx = 0; renderSugg(); });
+  $('a-input').addEventListener('keydown', onTypedKey);
+  $('a-input').addEventListener('blur', () => setTimeout(() => { $('a-sugg').hidden = true; }, 150));
+  $('a-input').addEventListener('focus', () => { if ($('a-input').value.trim()) renderSugg(); });
+  wireOnline();
   $('q-back').onclick = async () => {
     const msg = G && G.mode === 'daily' ? 'ออกตอนนี้ได้ ข้อนี้จะนับเป็นหมดเวลา (0 คะแนน) เมื่อกลับมาเล่นต่อ' : 'ออกจากโหมดไม่จำกัด ผลที่ตอบไปแล้วยังนับอยู่';
+    if (G && G.mode === 'room') { showRoom(); return; }
     const ok = await modal([Object.assign(document.createElement('h3'), { textContent: 'กลับหน้าแรก?' }), para(msg)], [{ label: 'เล่นต่อ', value: false }, { label: 'กลับหน้าแรก', value: true, primary: true }]);
     if (!ok) return;
     if (G && G.mode === 'unl') pushUnlimited();
@@ -838,12 +1171,14 @@ function wire() {
   $('sheet-bg').addEventListener('click', e => { if (e.target === $('sheet-bg')) closeSheet(); });
   $('a-confirm').onclick = () => { if (G && G.sel) finishAnswer(false); };
   $('rv-next').onclick = () => {
+    if (G.mode === 'room') { G.i++; if (G.i >= G.list.length) { showRoom(); return; } nextQuestion(); return; }
     G.i++;
     if (G.mode === 'daily') { if (G.i >= G.list.length) { finishDaily(); return; } }
     else if (G.i >= G.list.length) { toast('เล่นครบทุกข้อในคลังแล้ว'); stopUnlimited(); return; }
     nextQuestion();
   };
   $('rv-stop').onclick = () => {
+    if (G.mode === 'room') { G.i++; showRoom(); return; }
     if (G.mode === 'daily') {
       if (G.i + 1 >= G.list.length) { G.i++; finishDaily(); goHome(); return; }
       toast('บันทึกแล้ว กลับมาเล่นต่อได้ภายในวันนี้'); goHome(); return;
@@ -893,12 +1228,13 @@ async function start(snapshot) {
   if ('disabled' in $('btn-submit')) $('btn-submit').disabled = false;
   setHomeReady();
   mapView = createMapView($('map-panel'), MAP);
-  mapView.onSelect(id => { if (G) G.sel = id; setChoice(id); });
+  mapView.onSelect(id => { if (G) G.sel = id; setChoice(id); if (id && document.activeElement !== $('a-input')) $('a-input').value = ''; });
   drawGhostMap();
   if (snapshot && snapshot.screen === 's-board') openBoard(snapshot.tab);
   if (snapshot && snapshot.screen === 's-credits') { renderCredits(); show('s-credits'); }
   if (!CFG.submitUrl && ((snapshot && snapshot.screen === 's-submit') || location.hash === '#submit')) openSubmit();
   initDB();
+  initOnline();
 }
 // Re-read published content (used when the admin site in the same page changes data).
 async function refresh() {

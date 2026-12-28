@@ -39,9 +39,14 @@
     </div>
     <div class="spacer"></div>
     <button class="mode-daily" id="btn-daily" type="button">
-      <span><h2>เล่นรายวัน</h2><p id="daily-sub">5 ข้อ ชุดเดียวกันทุกคน</p></span>
+      <span><h2 id="daily-title">ปริศนาวันนี้</h2><p id="daily-sub">1 ข้อ ชุดเดียวกันทุกคน · แชร์ผลไม่เฉลย</p></span>
       <span class="badge" id="daily-badge">วันนี้</span>
     </button>
+    <div class="online-row" id="online-row" hidden>
+      <button class="mode-online" id="btn-duel" type="button"><b>ดวล 1v1</b><small>จับคู่กับคนที่เปิดแอปอยู่</small></button>
+      <button class="mode-online" id="btn-friends" type="button"><b>เล่นกับเพื่อน</b><small>สร้างห้อง ส่งรหัสให้เพื่อน</small></button>
+    </div>
+    <p class="online-note" id="online-note" hidden></p>
     <button class="mode-unl" id="btn-unl" type="button">
       <span><h2>เล่นไม่จำกัด</h2><p>สุ่มคำถามต่อไปเรื่อย ๆ</p></span>
       <svg class="chev"><use href="#i-next"/></svg>
@@ -51,6 +56,15 @@
       <button class="tile" id="btn-submit" type="button"><svg style="color:var(--rice)"><use href="#i-camera"/></svg><h3>แชร์ประสบการณ์</h3><p>ส่งภาพที่เที่ยวบ้านคุณ ทีมงานตรวจก่อนใช้</p></button>
     </div>
     <p class="home-msg" id="home-msg" role="status" hidden></p>
+    <div class="card howto3">
+      <h3>วิธีเล่น 3 ขั้น</h3>
+      <ol>
+        <li><b>ดูภาพ</b> เปิดการ์ดเบาะแสเพิ่มได้ แต่ตัวคูณคะแนนลดลง</li>
+        <li><b>ตอบ</b> แตะอำเภอบนแผนที่ หรือพิมพ์ชื่ออำเภอ ภายใน 45 วินาที</li>
+        <li><b>ดูระยะ</b> ยิ่งใกล้อำเภอคำตอบยิ่งได้คะแนนมาก</li>
+      </ol>
+      <div class="legend3"><span>🎯 ถูกอำเภอ</span><span>🟩 ไม่เกิน 25 กม.</span><span>🟨 ไม่เกิน 100</span><span>🟧 ไม่เกิน 300</span><span>🟥 ไกลกว่านั้น</span></div>
+    </div>
     <div class="nick-wrap">
       <label for="nick">ชื่อที่จะขึ้นในอันดับ</label>
       <input id="nick" type="text" maxlength="20" autocomplete="nickname" placeholder="ใส่ชื่อเล่นของคุณ">
@@ -87,7 +101,11 @@
         <div class="t"><span><b class="num" id="timer-num">45</b><small>วินาที</small></span></div>
       </div>
     </div>
-    <h2 id="a-title" style="font-size:24px">แตะอำเภอ/เขตเพื่อตอบ</h2>
+    <h2 id="a-title" style="font-size:22px">แตะแผนที่ หรือพิมพ์ชื่ออำเภอ</h2>
+    <div class="a-search">
+      <input id="a-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="พิมพ์ชื่ออำเภอ/เขต เช่น หล่มสัก" aria-label="พิมพ์ชื่ออำเภอหรือเขต" role="combobox" aria-expanded="false" aria-controls="a-sugg" aria-autocomplete="list">
+      <div class="a-sugg" id="a-sugg" role="listbox" aria-label="อำเภอที่ตรงกับที่พิมพ์" hidden></div>
+    </div>
     <div class="map-panel" id="map-panel">
       <div class="map-tools">
         <button type="button" id="z-in" aria-label="ซูมเข้า"><svg><use href="#i-plus"/></svg></button>
@@ -158,7 +176,7 @@
       <h1 id="board-title" style="font-size:30px">จัดอันดับ</h1>
     </div>
     <div class="seg" role="tablist">
-      <button type="button" role="tab" id="tab-daily" class="on" aria-selected="true">รายวัน</button>
+      <button type="button" role="tab" id="tab-daily" class="on" aria-selected="true">ปริศนาวันนี้</button>
       <button type="button" role="tab" id="tab-unl" aria-selected="false">ไม่จำกัด</button>
     </div>
     <p class="muted small" id="b-rule"></p>
@@ -225,6 +243,46 @@
     </form>
     <div class="card my-subs" id="my-subs" hidden><h3>ภาพที่คุณส่ง</h3><div id="my-subs-list"></div></div>
   </section>
+
+  <!-- 8. เล่นออนไลน์ใน Claude: ดวล 1v1 และห้องเล่นกับเพื่อน -->
+  <section id="s-online" class="screen" aria-labelledby="on-title">
+    <div class="topbar">
+      <button class="icon-btn" id="on-back" type="button" aria-label="กลับหน้าแรก"><svg><use href="#i-back"/></svg></button>
+      <h1 id="on-title" style="font-size:28px">เล่นออนไลน์</h1>
+    </div>
+    <div class="card on-card" id="on-duel">
+      <h3>ดวล 1v1</h3>
+      <p class="muted">จับคู่กับคนที่เปิดแอปนี้อยู่ตอนนี้ ทาย <span class="room-n">5</span> ข้อชุดเดียวกัน คะแนนรวมใครมากกว่าชนะ</p>
+      <button class="btn primary block" id="on-seek" type="button">หาคู่ดวล</button>
+      <div class="on-seeking" id="on-seeking" hidden><span class="dot-pulse" aria-hidden="true"></span><span id="on-seek-msg">กำลังหาคู่…</span><button class="btn" id="on-cancel" type="button">ยกเลิก</button></div>
+    </div>
+    <div class="card on-card">
+      <h3>เล่นกับเพื่อน</h3>
+      <p class="muted">สร้างห้องแล้วส่งรหัสให้เพื่อน เล่น <span class="room-n">5</span> ข้อชุดเดียวกัน ดูคะแนนกันสด ๆ</p>
+      <button class="btn primary block" id="on-create" type="button">สร้างห้อง</button>
+      <form class="on-join" id="on-join" novalidate>
+        <input id="on-code" type="text" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="รหัสห้อง" aria-label="รหัสห้อง">
+        <button class="btn" type="submit">เข้าห้อง</button>
+      </form>
+      <p class="field-msg bad" id="on-msg" aria-live="polite"></p>
+    </div>
+    <p class="muted small" id="on-who"></p>
+  </section>
+
+  <section id="s-room" class="screen" aria-labelledby="rm-title">
+    <div class="topbar">
+      <button class="icon-btn" id="rm-back" type="button" aria-label="ออกจากห้อง"><svg><use href="#i-back"/></svg></button>
+      <h1 id="rm-title" style="font-size:26px">ห้อง</h1>
+    </div>
+    <div class="rm-code" id="rm-code-box"><small>รหัสห้อง</small><b id="rm-code" class="num">-----</b><button class="btn" id="rm-copy" type="button">คัดลอกรหัส</button></div>
+    <p class="muted" id="rm-status"></p>
+    <div class="card" style="padding:12px 14px"><table class="board" id="rm-table"></table></div>
+    <div class="spacer"></div>
+    <button class="btn primary block" id="rm-start" type="button" hidden>เริ่มเกม</button>
+    <button class="btn primary block" id="rm-play" type="button" hidden>เล่นข้อต่อไป</button>
+    <button class="btn block" id="rm-leave" type="button">ออกจากห้อง</button>
+  </section>
+  <div class="countdown" id="countdown" aria-live="assertive" hidden><b id="countdown-n">3</b><small id="countdown-msg">เริ่มพร้อมกัน</small></div>
 
   <div class="modal-backdrop" id="modal-bg"><div class="modal" role="dialog" aria-modal="true" id="modal"></div></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

@@ -118,8 +118,8 @@ def config(site, play='', share=''):
 
 CLAUDE_TITLE = 'ออลไทย V2 — เกมทายที่เที่ยวระดับอำเภอ'
 CLAUDE_SEARCH = ('เกมทายสถานที่ท่องเที่ยวในประเทศไทยจากภาพถ่ายและการ์ดเบาะแส แล้วแตะอำเภอหรือเขตบนแผนที่ที่ซูมได้ '
-                 'ยิ่งใกล้คำตอบยิ่งได้คะแนน เล่นรายวันวันละ 5 ข้อหรือเล่นไม่จำกัด มีตารางอันดับและผลแชร์เป็นสี่เหลี่ยมสี '
-                 'แนวเดียวกับเกมทายสถานที่อย่าง GeoGuessr แต่ทายถึงระดับอำเภอ')
+                 'หรือพิมพ์ชื่ออำเภอ ยิ่งใกล้คำตอบยิ่งได้คะแนน มีปริศนาวันละ 1 ข้อพร้อมเลขข้อและสถิติเล่นต่อเนื่อง '
+                 'โหมดไม่จำกัด ดวล 1v1 และห้องเล่นกับเพื่อนด้วยรหัสห้อง ตารางอันดับ และผลแชร์เป็นสี่เหลี่ยมสีที่ไม่เฉลยคำตอบ')
 CLAUDE_CONFIG = """// ออลไทย · แอปใน Claude: คำถามอ่านจาก data/questions.json ทุกครั้ง · อันดับรวมผ่านฐานข้อมูลของแอป · ส่งภาพที่เว็บจริง
 window.ALLTHAI_CONFIG = {
   bundled: true,
@@ -137,7 +137,7 @@ def claude_questions():
             'questions': [{k: x[k] for k in Q_KEEP if k in x} for x in q['questions']]}
 
 
-DESCRIPTION = 'เกมทายสถานที่ท่องเที่ยวทั่วไทยจากภาพและเบาะแส ตอบถึงระดับอำเภอบนแผนที่ 928 อำเภอและเขต ยิ่งใกล้ยิ่งได้คะแนน เล่นฟรีวันละ 5 ข้อ หรือเล่นต่อแบบไม่จำกัด'
+DESCRIPTION = 'เกมทายสถานที่ท่องเที่ยวทั่วไทยจากภาพและเบาะแส ตอบถึงระดับอำเภอบนแผนที่ 928 อำเภอและเขต ยิ่งใกล้ยิ่งได้คะแนน ปริศนาใหม่ทุกวัน หรือเล่นต่อแบบไม่จำกัด'
 ICONS = ['favicon.svg', 'favicon-48.png', 'apple-touch-icon.png', 'icon-512.png', 'og-image.png']
 
 
@@ -292,6 +292,10 @@ def main():
                                                                          '<!--@@CLAUDE_UI@@-->': '<claude-header class="home-tools"></claude-header>'})))
     write(os.path.join(out, 'config.js'), CLAUDE_CONFIG % {'submit': json.dumps(site_url + '#submit' if site_url else ''), 'share': json.dumps(SITE.get('claudeAppUrl', ''))})
     cq = claude_questions()
+    # claude.ai serves images only from the artifact itself: a question whose photo is still remote would show a broken card
+    is_local = lambda im: not im or not im.get('src') or im['src'].startswith('img/')
+    cq_all = cq['questions']
+    cq['questions'] = [x for x in cq_all if is_local(x['cards'][0]) and is_local(x['reveal'].get('image'))]
     write(os.path.join(out, 'data', 'questions.json'), json.dumps(cq, ensure_ascii=False, indent=1) + '\n')
     pj = json.loads(read('data/provinces.json')); pj.pop('sources_to_check', None)
     write(os.path.join(out, 'data', 'provinces.json'), json.dumps(pj, ensure_ascii=False, separators=(',', ':')) + '\n')
@@ -300,9 +304,9 @@ def main():
     for rel in local:
         os.makedirs(os.path.join(out, 'img'), exist_ok=True)
         shutil.copy2(os.path.join(ROOT, rel), os.path.join(out, rel))
-    remote = sorted({x['id'] for x in cq['questions'] if not x['cards'][0]['src'].startswith('img/')})
+    remote = sorted({x['id'] for x in cq_all if x not in cq['questions']})
     if remote:
-        print('claude    WARNING: %d questions still point at remote images (blocked inside claude.ai): %s' % (len(remote), ', '.join(remote)))
+        print('claude    WARNING: %d questions left out until their images are local (claude.ai blocks remote images): %s' % (len(remote), ', '.join(remote)))
 
     sql, n_prov, n_q = seed_sql()
     write(os.path.join(ROOT, 'supabase', 'seed.sql'), sql)

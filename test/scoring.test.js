@@ -33,23 +33,29 @@ console.log('หล่มสัก', S.fmtKm(near.km), 'km →', near.score, '·
 // every wrong district scores below a right answer
 for (const d of map.districts) if (d.id !== q.answer) assert.ok(sc(d.id).score < 1000);
 
-// daily set: 5 distinct, same for everyone, rotates through the pool before repeating
+// daily puzzle: one question, same for everyone, rotates through the pool before repeating
+assert.strictEqual(S.DAILY_COUNT, 1);
 const pool = Array.from({ length: 12 }, (_, i) => ({ id: 'q-travel-' + String(i + 1).padStart(4, '0') }));
 const day = n => S.dailySet(pool, '2026-11-' + String(n).padStart(2, '0'));
-assert.strictEqual(day(5).length, 5);
-assert.strictEqual(new Set(day(5).map(x => x.id)).size, 5);
+assert.strictEqual(day(5).length, 1);
 assert.deepStrictEqual(day(5).map(x => x.id), S.dailySet(pool.slice().reverse(), '2026-11-05').map(x => x.id), 'order of input does not matter');
-const seen = new Set([...day(5), ...day(6)].map(x => x.id));
-assert.strictEqual(seen.size, 10, 'two days use 10 different questions');
-assert.strictEqual(S.dailySet(pool.slice(0, 3), '2026-11-05').length, 3, 'small pool: no repeats inside a day');
+const seen = new Set(Array.from({ length: 12 }, (_, i) => day(5 + i)[0].id));
+assert.strictEqual(seen.size, 12, '12 days use all 12 questions before repeating');
+assert.strictEqual(S.dailySet(pool, '2026-11-05', 5).length, 5, 'count still works (rooms)');
+// puzzle number + streak
+assert.strictEqual(S.puzzleNo('2026-12-29'), 1); assert.strictEqual(S.puzzleNo('2027-01-02'), 5);
+assert.strictEqual(S.streakDays(['2026-12-27', '2026-12-28', '2026-12-29'], '2026-12-29'), 3);
+assert.strictEqual(S.streakDays(['2026-12-27', '2026-12-28'], '2026-12-29'), 2, 'today not played yet keeps the streak');
+assert.strictEqual(S.streakDays(['2026-12-26', '2026-12-28'], '2026-12-29'), 1);
+assert.strictEqual(S.streakDays(['2026-12-31', '2027-01-01'], '2027-01-01'), 2, 'across new year');
 // pinned date first
-const pinned = pool.concat([{ id: 'q-travel-0099', schedule_date: '2026-11-07' }]);
+const pinned = pool.concat([{ id: 'q-travel-0099', schedule_date: '2026-11-07' }]);   // pinned question wins its date
 assert.strictEqual(S.dailySet(pinned, '2026-11-07')[0].id, 'q-travel-0099');
 assert.ok(!S.dailySet(pinned, '2026-11-08').some(x => x.id === 'q-travel-0099'));
 // published today → joins tomorrow
 const fresh = pool.concat([{ id: 'q-travel-0000', published_at: '2026-11-06T05:00:00Z' }]);
 assert.deepStrictEqual(S.dailySet(fresh, '2026-11-06').map(x => x.id), day(6).map(x => x.id));
-assert.ok([7, 8, 9].some(n => S.dailySet(fresh, '2026-11-0' + n).some(x => x.id === 'q-travel-0000')));
+assert.ok(Array.from({ length: 13 }, (_, i) => '2026-11-' + String(7 + i).padStart(2, '0')).some(d => S.dailySet(fresh, d)[0].id === 'q-travel-0000'));
 // Bangkok midnight
 assert.strictEqual(S.bangkokDate(new Date('2026-11-05T16:59:00Z')), '2026-11-05');
 assert.strictEqual(S.bangkokDate(new Date('2026-11-05T17:00:00Z')), '2026-11-06');
@@ -59,6 +65,19 @@ const text = S.shareText({ dateLabel: '7 พ.ย. 69', total: 3120, max: 5000, u
   results: [{ correct: true, km: 0 }, { km: 12 }, { km: 80 }, { km: 250 }, { timeout: true }] });
 assert.ok(text.includes('🎯🟩🟨🟧⬜'));
 console.log(text);
+const dtext = S.dailyShareText({ no: 3, dateLabel: '31 ธ.ค. 69', result: { km: 12.3, score: 776, cards: 2 }, cardsTotal: 4, streak: 3, url: 'https://example.com' });
+assert.ok(dtext.startsWith('ออลไทย #3') && dtext.includes('🟩 ห่าง 12 กม.') && dtext.includes('🟦🟦⬜⬜') && dtext.includes('3 วัน'));
+assert.ok(!/หล่ม|เพชรบูรณ์/.test(dtext), 'share never names the answer');
+console.log(dtext);
+assert.deepStrictEqual(S.rankRoom([{ n: 'a', score: 3000, timeMs: 9 }, { n: 'b', score: 3000, timeMs: 5 }, { n: 'c', score: 3100, timeMs: 50 }]).map(e => e.n), ['c', 'b', 'a']);
+// typed answers
+const dl = map.districts.map(d => ({ id: d.id, n: d.n, en: d.en, pn: d.p }));
+const PN = { phetchabun: 'เพชรบูรณ์' }; dl.forEach(d => { d.pn = PN[d.pn] || ''; });
+assert.strictEqual(S.matchDistricts(dl, 'หล่มสัก')[0].n, 'หล่มสัก');
+assert.strictEqual(S.matchDistricts(dl, 'อ.หล่ม')[0].n.startsWith('หล่ม'), true);
+assert.ok(S.matchDistricts(dl, 'lom sak').some(d => d.n === 'หล่มสัก'), 'English names work');
+assert.ok(S.matchDistricts(dl, 'เพชรบูรณ์', 20).some(d => d.n === 'หล่มเก่า'), 'province name lists its districts');
+assert.strictEqual(S.matchDistricts(dl, '').length, 0);
 
 // ranking + nickname
 assert.deepStrictEqual(S.rankDaily([{ n: 'a', score: 3000, timeMs: 30000 }, { n: 'b', score: 3000, timeMs: 20000 }, { n: 'c', score: 3500, timeMs: 50000 }]).map(e => e.n), ['c', 'b', 'a']);
@@ -71,4 +90,10 @@ assert.strictEqual(new Set(map.districts.map(d => d.p)).size, 77);
 assert.strictEqual(new Set(map.districts.map(d => d.id)).size, 928);
 const Qs = require('../data/questions.json');
 for (const x of Qs.questions) assert.ok(D[x.answer], 'answer district exists for ' + x.id + ': ' + x.answer);
+{ // name + province picks the right one of two same-named districts
+  const L = [{ id: 'a', n: 'จอมทอง', en: 'Chom Thong', pn: 'กรุงเทพมหานคร' }, { id: 'b', n: 'จอมทอง', en: 'Chom Thong', pn: 'เชียงใหม่' }];
+  assert.deepStrictEqual(S.matchDistricts(L, 'จอมทอง เชียงใหม่').map(d => d.id), ['b']);
+  assert.deepStrictEqual(S.matchDistricts(L, 'อ.จอมทอง จ.เชียงใหม่').map(d => d.id), ['b']);
+  assert.strictEqual(S.matchDistricts(L, 'จอมทอง').length, 2);
+}
 console.log('ALL TESTS PASSED');
