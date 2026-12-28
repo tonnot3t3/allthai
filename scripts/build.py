@@ -7,6 +7,8 @@ dist/play     เว็บเล่นเกม     → deploy as one Vercel pro
 dist/admin    เว็บใส่ข้อมูล   → deploy as a second Vercel project
 dist/pages    both sites for GitHub Pages: game at the site root, team site at /admin/ (built when a site URL is known)
 dist/preview  both sites in one page (#admin), demo mode only — for trying the flow without a server
+dist/claude   the game alone as a claude.ai app (artifact): questions from the bundled file, shared leaderboard
+              through the artifact's own database, photo sharing linked to the real site
 
 config/site.json (optional): {"siteUrl", "supabaseUrl", "supabaseKey", "googleSiteVerification"}
   supabase values go into every config.js except the preview; siteUrl/googleSiteVerification drive dist/pages.
@@ -114,6 +116,27 @@ def config(site, play='', share=''):
                         'play': json.dumps(play), 'share': json.dumps(share)}
 
 
+CLAUDE_TITLE = 'ออลไทย V2 — เกมทายที่เที่ยวระดับอำเภอ'
+CLAUDE_SEARCH = ('เกมทายสถานที่ท่องเที่ยวในประเทศไทยจากภาพถ่ายและการ์ดเบาะแส แล้วแตะอำเภอหรือเขตบนแผนที่ที่ซูมได้ '
+                 'ยิ่งใกล้คำตอบยิ่งได้คะแนน เล่นรายวันวันละ 5 ข้อหรือเล่นไม่จำกัด มีตารางอันดับและผลแชร์เป็นสี่เหลี่ยมสี '
+                 'แนวเดียวกับเกมทายสถานที่อย่าง GeoGuessr แต่ทายถึงระดับอำเภอ')
+CLAUDE_CONFIG = """// ออลไทย · แอปใน Claude: คำถามอ่านจาก data/questions.json ทุกครั้ง · อันดับรวมผ่านฐานข้อมูลของแอป · ส่งภาพที่เว็บจริง
+window.ALLTHAI_CONFIG = {
+  bundled: true,
+  submitUrl: %(submit)s,   // ปุ่ม "แชร์ประสบการณ์" เปิดหน้าส่งภาพของเว็บจริง (คิวตรวจใน Supabase)
+  shareUrl: %(share)s      // ลิงก์ท้ายข้อความแชร์ผล = ลิงก์ของแอปใน Claude
+};
+"""
+# fields the game reads; internal notes stay out of the claude.ai app (anyone who opens it can read its files)
+Q_KEEP = ('id', 'category', 'topic', 'answer', 'cards', 'reveal', 'status', 'verified_by', 'verified_at', 'schedule_date', 'published_at')
+
+
+def claude_questions():
+    q = json.loads(read('data/questions.json'))
+    return {'version': q.get('version', ''), 'categories': q.get('categories', []),
+            'questions': [{k: x[k] for k in Q_KEEP if k in x} for x in q['questions']]}
+
+
 DESCRIPTION = 'เกมทายสถานที่ท่องเที่ยวทั่วไทยจากภาพและเบาะแส ตอบถึงระดับอำเภอบนแผนที่ 928 อำเภอและเขต ยิ่งใกล้ยิ่งได้คะแนน เล่นฟรีวันละ 5 ข้อ หรือเล่นต่อแบบไม่จำกัด'
 ICONS = ['favicon.svg', 'favicon-48.png', 'apple-touch-icon.png', 'icon-512.png', 'og-image.png']
 
@@ -208,7 +231,7 @@ def main():
         shutil.rmtree(DIST)
 
     # เว็บเล่นเกม
-    play_parts = {'/*@@STYLE@@*/': play_css, '/*@@SCORING@@*/': scoring, '/*@@BACKEND@@*/': backend, '/*@@APP@@*/': play_js}
+    play_parts = {'/*@@STYLE@@*/': play_css, '/*@@SCORING@@*/': scoring, '/*@@BACKEND@@*/': backend, '/*@@APP@@*/': play_js, '<!--@@CLAUDE_UI@@-->': ''}
     play_html = fill(play_tpl, dict(play_parts, **{'<!--@@HEAD@@-->': seo_head()}))
     out = os.path.join(DIST, 'play')
     write(os.path.join(out, 'index.html'), play_html)
@@ -248,7 +271,7 @@ def main():
 
     # ตัวอย่างรวม 2 เว็บ (โหมดสาธิต)
     pv_js = play_js.replace("const SHARE_URL_BUILD = '';", 'const SHARE_URL_BUILD = ' + json.dumps(args.share_url) + ';')
-    pv = fill(play_tpl, {'/*@@STYLE@@*/': play_css + '\n' + admin_css + '\n' + PREVIEW_CSS, '/*@@SCORING@@*/': scoring, '/*@@BACKEND@@*/': backend, '/*@@APP@@*/': pv_js, '<!--@@HEAD@@-->': ''})
+    pv = fill(play_tpl, {'/*@@STYLE@@*/': play_css + '\n' + admin_css + '\n' + PREVIEW_CSS, '/*@@SCORING@@*/': scoring, '/*@@BACKEND@@*/': backend, '/*@@APP@@*/': pv_js, '<!--@@HEAD@@-->': '', '<!--@@CLAUDE_UI@@-->': ''})
     pv = pv.replace('<div id="app">', PREVIEW_BODY + '<div id="app">', 1)
     pv = pv.replace('<script src="config.js"></script>', admin_body + '\n<script src="config.js"></script>', 1)
     pv = pv.replace('</body>', '<script>\n' + admin_js + '\n</script>\n' + PREVIEW_ROUTER + '\n</body>', 1)
@@ -258,10 +281,33 @@ def main():
     copy_assets(out, ['questions.json', 'provinces.json', 'map.json'], with_vendor=False)
     write(os.path.join(out, 'data', 'districts.json'), districts_json())
 
+    # แอปใน Claude (artifact): เกมอย่างเดียว ไฟล์ข้อมูลไม่มี ?v= (ไฟล์ของ artifact เปลี่ยนพร้อมหน้าเสมอ)
+    out = os.path.join(DIST, 'claude')
+    cl_backend = backend.replace("const DATA_VERSION = '%s';" % data_version, "const DATA_VERSION = '';")
+    cl_tpl = play_tpl.replace('<title>ออลไทย — เกมทายที่เที่ยวทั่วไทย ระดับอำเภอ</title>', '<title>%s</title>' % html.escape(CLAUDE_TITLE))
+    assert CLAUDE_TITLE in cl_tpl
+    cl_head = '<meta name="claude:search" content="%s">\n<meta name="description" content="%s">\n<meta name="theme-color" content="#2F6B3B">' % (
+        html.escape(CLAUDE_SEARCH, quote=True), html.escape(DESCRIPTION, quote=True))
+    write(os.path.join(out, 'index.html'), fill(cl_tpl, dict(play_parts, **{'/*@@BACKEND@@*/': cl_backend, '<!--@@HEAD@@-->': cl_head,
+                                                                         '<!--@@CLAUDE_UI@@-->': '<claude-header class="home-tools"></claude-header>'})))
+    write(os.path.join(out, 'config.js'), CLAUDE_CONFIG % {'submit': json.dumps(site_url + '#submit' if site_url else ''), 'share': json.dumps(SITE.get('claudeAppUrl', ''))})
+    cq = claude_questions()
+    write(os.path.join(out, 'data', 'questions.json'), json.dumps(cq, ensure_ascii=False, indent=1) + '\n')
+    pj = json.loads(read('data/provinces.json')); pj.pop('sources_to_check', None)
+    write(os.path.join(out, 'data', 'provinces.json'), json.dumps(pj, ensure_ascii=False, separators=(',', ':')) + '\n')
+    shutil.copy2(os.path.join(ROOT, 'data', 'map.json'), os.path.join(out, 'data', 'map.json'))
+    local = sorted({im['src'] for x in cq['questions'] for im in (x['cards'][0], x['reveal'].get('image') or {}) if im.get('src', '').startswith('img/')})
+    for rel in local:
+        os.makedirs(os.path.join(out, 'img'), exist_ok=True)
+        shutil.copy2(os.path.join(ROOT, rel), os.path.join(out, rel))
+    remote = sorted({x['id'] for x in cq['questions'] if not x['cards'][0]['src'].startswith('img/')})
+    if remote:
+        print('claude    WARNING: %d questions still point at remote images (blocked inside claude.ai): %s' % (len(remote), ', '.join(remote)))
+
     sql, n_prov, n_q = seed_sql()
     write(os.path.join(ROOT, 'supabase', 'seed.sql'), sql)
 
-    for site in ('play', 'admin', 'pages', 'preview'):
+    for site in ('play', 'admin', 'pages', 'preview', 'claude'):
         d = os.path.join(DIST, site)
         if not os.path.isdir(d):
             continue

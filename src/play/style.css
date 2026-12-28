@@ -93,6 +93,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
 .card { background: var(--card); border: 1.5px solid var(--line); border-radius: var(--r-lg); padding: 16px 18px; }
 
 /* home */
+.home-tools { display: flex; justify-content: flex-end; gap: 4px; margin: -8px -6px 0; }
 .home-hero { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding-top: 34px; }
 .home-hero .ghost-map { position: absolute; top: -10px; left: 50%; width: 210px; transform: translateX(-50%) rotate(-4deg); opacity: .16; pointer-events: none; }
 .home-hero .ghost-map path { fill: none; stroke: var(--rice); stroke-width: 2.2; }

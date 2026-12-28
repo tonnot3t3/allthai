@@ -3,6 +3,8 @@
  * mode "supabase": the real shared database + photo storage. Set in config.js:
  *     window.ALLTHAI_CONFIG = { supabaseUrl: "https://xxxx.supabase.co", supabaseKey: "sb_publishable_..." }
  *     (the publishable key, or the legacy anon key; never a secret / service_role key)
+ * mode "bundle": the game alone, questions read straight from data/questions.json on every visit
+ *     (the claude.ai app: config.js sets bundled: true; no admin site, photos go to the real site).
  * mode "demo": no server. Rows live in this browser's localStorage, photos in IndexedDB.
  *     Both sites see the same demo data only when they are opened from the same origin
  *     (the preview page, or /play and /admin on one local server).
@@ -13,7 +15,7 @@ const AllThaiBackend = (() => {
   const KEY = CFG.supabaseKey || CFG.supabaseAnonKey || '';
   const jwtRole = k => { try { return JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role || ''; } catch (e) { return ''; } };
   const SECRET_KEY = /^sb_secret_/.test(KEY) || jwtRole(KEY) === 'service_role';
-  const MODE = CFG.supabaseUrl && KEY ? 'supabase' : 'demo';
+  const MODE = CFG.supabaseUrl && KEY ? 'supabase' : CFG.bundled ? 'bundle' : 'demo';
   const BUCKET_SUB = 'submissions';        // private: photos waiting for review
   const BUCKET_IMG = 'question-images';    // public: photos used by questions
   const DEMO_KEY = 'allthai.demo.v1';
@@ -22,7 +24,7 @@ const AllThaiBackend = (() => {
 
   // build.py stamps a hash of the data files here, so a new deploy never mixes old cached JSON with new code
   const DATA_VERSION = 'dev';
-  const dataUrl = name => CFG.dataBase + name + '?v=' + DATA_VERSION;
+  const dataUrl = name => CFG.dataBase + name + (DATA_VERSION ? '?v=' + DATA_VERSION : '');
   const getJSON = p => fetch(p).then(r => { if (!r.ok) throw new Error(p + ' ' + r.status); return r.json(); });
   // v4 UUID (the database checks that a photo's file name matches its row id)
   const uuid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
@@ -131,6 +133,12 @@ const AllThaiBackend = (() => {
   // Questions come only from the database (never the bundled file), so unpublishing in the admin site really hides them.
   // Province profiles: database rows override the bundled draft by id (the map needs all 77).
   async function loadContent() {
+    if (MODE === 'bundle') {
+      const sd = await seed();
+      return { categories: CATEGORIES, source: 'bundle',
+        questions: sd.questions.filter(q => q.status === 'published').sort(byId),
+        provinces: sd.provinces.slice().sort(byId) };
+    }
     if (MODE === 'demo') {
       const s = await demoState();
       return { categories: CATEGORIES, source: 'demo',
@@ -163,6 +171,7 @@ const AllThaiBackend = (() => {
       license: LICENSE_ID
     };
     if (!row.consent_owner || !row.consent_license || !row.consent_people) throw new Error('ต้องยืนยันครบ 3 ข้อ');
+    if (MODE === 'bundle') throw new Error('ส่งภาพได้ที่เว็บจริงเท่านั้น');
     if (MODE === 'demo') {
       const key = 'sub:' + row.id;
       await blobOp('put', key, blob);

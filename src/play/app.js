@@ -801,7 +801,14 @@ function wire() {
   $('btn-unl').onclick = startUnlimited;
   $('btn-board').onclick = () => openBoard('daily');
   $('btn-credits').onclick = () => { renderCredits(); show('s-credits'); };
-  $('btn-submit').onclick = openSubmit;
+  if (CFG.submitUrl) {
+    // claude.ai app: photos go to the real site's review queue, so the tile becomes a plain link (opens outside the page)
+    const b = $('btn-submit'), a = document.createElement('a');
+    a.className = b.className; a.id = b.id; a.href = CFG.submitUrl; a.target = '_blank'; a.rel = 'noopener';
+    a.innerHTML = b.innerHTML;
+    a.querySelector('p').textContent = 'ส่งภาพผ่านเว็บจริง ทีมงานตรวจก่อนใช้';
+    b.replaceWith(a);
+  } else $('btn-submit').onclick = openSubmit;
   $('sub-back').onclick = goHome;
   $('sub-file').addEventListener('change', onPickFile);
   $('sub-prov').addEventListener('change', fillDistricts);
@@ -875,7 +882,7 @@ async function start(snapshot) {
   if (started) return;
   started = true;
   wire();
-  ['btn-daily', 'btn-unl', 'btn-submit'].forEach(id => { $(id).disabled = true; });
+  ['btn-daily', 'btn-unl', 'btn-submit'].forEach(id => { if ('disabled' in $(id)) $(id).disabled = true; });
   try {
     await loadData();
   } catch (e) {
@@ -883,14 +890,14 @@ async function start(snapshot) {
     const m = $('home-msg'); m.hidden = false; m.textContent = 'โหลดข้อมูลไม่สำเร็จ: ' + (e.message || e);
     return;
   }
-  $('btn-submit').disabled = false;
+  if ('disabled' in $('btn-submit')) $('btn-submit').disabled = false;
   setHomeReady();
   mapView = createMapView($('map-panel'), MAP);
   mapView.onSelect(id => { if (G) G.sel = id; setChoice(id); });
   drawGhostMap();
   if (snapshot && snapshot.screen === 's-board') openBoard(snapshot.tab);
   if (snapshot && snapshot.screen === 's-credits') { renderCredits(); show('s-credits'); }
-  if (snapshot && snapshot.screen === 's-submit') openSubmit();
+  if (!CFG.submitUrl && ((snapshot && snapshot.screen === 's-submit') || location.hash === '#submit')) openSubmit();
   initDB();
 }
 // Re-read published content (used when the admin site in the same page changes data).
