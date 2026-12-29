@@ -270,11 +270,13 @@ function drawGhostMap() {
 }
 
 // Reveal map: both districts, the line between them, province borders for context.
-function miniMap(box, answerId, guessId) {
+function miniMap(box, answerIds, guessId, nearId) {
   box.innerHTML = '';
-  const pa = DIST[answerId], pgu = guessId ? DIST[guessId] : null;
+  const ids = [].concat(answerIds).filter(id => DIST[id]), lit = new Set(ids);
+  if (!ids.length) return;
+  const pa = DIST[nearId && lit.has(nearId) ? nearId : ids[0]], pgu = guessId ? DIST[guessId] : null;
   let [x0, y0, x1, y1] = pa.bbox;
-  if (pgu) { x0 = Math.min(x0, pgu.bbox[0]); y0 = Math.min(y0, pgu.bbox[1]); x1 = Math.max(x1, pgu.bbox[2]); y1 = Math.max(y1, pgu.bbox[3]); }
+  for (const b of ids.map(id => DIST[id].bbox).concat(pgu ? [pgu.bbox] : [])) { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
   let w = x1 - x0, h = y1 - y0;
   const pad = Math.max(10, Math.max(w, h) * 0.25); x0 -= pad; y0 -= pad; w += 2 * pad; h += 2 * pad;
   const ar = 2.0, minW = 60;
@@ -287,15 +289,15 @@ function miniMap(box, answerId, guessId) {
   MAP.districts.forEach(d => {
     const b = d.bbox;
     if (b[2] < x0 || b[0] > x0 + w || b[3] < y0 || b[1] > y0 + h) return;   // only what is in view
-    svgEl('path', { d: d.d, class: d.id === answerId ? 'is-answer' : d.id === guessId ? 'is-guess' : '' }, dg);
+    svgEl('path', { d: d.d, class: lit.has(d.id) ? 'is-answer' : d.id === guessId ? 'is-guess' : '' }, dg);
   });
   const pv = svgEl('g', { class: 'provline' }, svg);
   MAP.provinces.forEach(p => svgEl('path', { d: p.d }, pv));
-  if (pgu && guessId !== answerId) {
+  if (pgu && !lit.has(guessId)) {
     svgEl('line', { x1: pgu.label[0], y1: pgu.label[1], x2: pa.label[0], y2: pa.label[1], class: 'gap' }, svg);
     svgEl('circle', { cx: pgu.label[0], cy: pgu.label[1], r: (w / 160).toFixed(2), class: 'pt-guess' }, svg);
   }
-  svgEl('circle', { cx: pa.label[0], cy: pa.label[1], r: (w / 130).toFixed(2), class: 'pt-answer' }, svg);
+  ids.forEach(id => { const a = DIST[id]; svgEl('circle', { cx: a.label[0], cy: a.label[1], r: (w / 130).toFixed(2), class: 'pt-answer' }, svg); });
   box.appendChild(svg);
 }
 
@@ -357,7 +359,7 @@ function stat(kind, payload) {
   else if (kind === 'answer') {
     s.answers = s.answers || {};
     const r = payload;
-    s.answers[r.qid] = { mode: r.mode, correct: r.correct, timeout: r.timeout, cards: r.cards, score: r.score, km: r.km, timeMs: r.timeMs, guess: r.guess, at: Date.now() };
+    s.answers[r.qid] = { mode: r.mode, correct: r.correct, province: !!r.province, timeout: r.timeout, cards: r.cards, score: r.score, km: r.km, timeMs: r.timeMs, guess: r.guess, at: Date.now() };
   }
   s.updatedAt = Date.now();
   dbSet('stats/' + DB.uid, JSON.parse(JSON.stringify(s)));
@@ -630,7 +632,7 @@ function wireOnline() {
 let G = null;
 const runTotal = () => G ? G.results.reduce((s, r) => s + r.score, 0) : 0;
 function resultRecord(q, res, guess, cards, ms, mode) {
-  return { qid: q.id, topic: q.topic, guess, correct: res.correct, timeout: res.timeout, km: res.km == null ? null : Math.round(res.km * 10) / 10, cards, h: res.h, base: res.base, score: res.score, timeMs: ms, mode };
+  return { qid: q.id, topic: q.topic, guess, correct: res.correct, province: !!res.province, timeout: res.timeout, km: res.km == null ? null : Math.round(res.km * 10) / 10, cards, h: res.h, base: res.base, score: res.score, timeMs: ms, mode };
 }
 const todaySet = () => dailySet(QS, bangkokDate(), DAILY_N);
 
@@ -822,14 +824,20 @@ function addLine(box, label, pts, total) {
   d.append(a, b); box.appendChild(d);
 }
 function renderReveal(q, res, rec) {
-  const ans = DIST[q.answer];
+  const ans = DIST[q.answer], ids = acceptedIds(q), alt = ids.slice(1).filter(id => DIST[id]);
   $('rv-who').textContent = 'ผู้เล่น: ' + playerName() + ' · ' + progressLabel();
   $('rv-total').textContent = fmt(runTotal());
-  $('rv-you').textContent = res.timeout ? 'หมดเวลา · คำตอบคือ' : res.correct ? 'คุณตอบถูกอำเภอ · คำตอบคือ' : 'คุณตอบ ' + placeLine(rec.guess) + ' · คำตอบคือ';
+  $('rv-you').textContent = res.timeout ? 'หมดเวลา · คำตอบคือ'
+    : res.correct ? (rec.guess === q.answer ? 'คุณตอบถูกอำเภอ · คำตอบคือ' : 'คุณตอบ ' + placeLine(rec.guess) + ' นับว่าถูก · คำตอบหลักคือ')
+    : 'คุณตอบ ' + placeLine(rec.guess) + ' · คำตอบคือ';
   $('rv-name').textContent = distName(ans);
   $('rv-prov').textContent = provLine(ans);
+  // right province, wrong district: say so on its own, apart from the distance (the score does not change)
+  $('rv-provok').hidden = !(res.province && !res.correct);
+  $('rv-also').hidden = !alt.length;
+  $('rv-also').textContent = alt.length ? 'นับว่าถูกด้วย: ' + alt.map(placeLine).join(' · ') + ' (สถานที่อยู่คร่อมหลายอำเภอ)' : '';
   $('rv-km').textContent = res.timeout ? '–' : res.correct ? 'ถูกอำเภอ' : fmtKm(res.km) + ' กม.';
-  $('rv-km-sub').textContent = res.timeout ? 'ไม่ได้ตอบ' : res.correct ? 'ระยะห่าง 0 กม.' : 'จากอำเภอที่ตอบถึงคำตอบ';
+  $('rv-km-sub').textContent = res.timeout ? 'ไม่ได้ตอบ' : res.correct ? 'ระยะห่าง 0 กม.' : alt.length ? 'ถึงอำเภอที่ถูกที่ใกล้ที่สุด' : 'จากอำเภอที่ตอบถึงคำตอบ';
   countUp($('rv-pts'), res.score);
   $('rv-pts-sub').textContent = res.timeout ? 'หมดเวลา' : fmt(res.base) + ' × ตัวคูณ ' + res.h.toFixed(1);
   $('rv-dist').classList.toggle('hot', res.correct);
@@ -837,11 +845,11 @@ function renderReveal(q, res, rec) {
   const box = $('rv-lines'); box.innerHTML = '';
   if (res.timeout) addLine(box, 'หมดเวลา ' + ANSWER_SECONDS + ' วินาทีโดยยังไม่ยืนยันคำตอบ', '0');
   else {
-    addLine(box, res.correct ? 'ตอบถูกอำเภอ' : 'ห่างจากคำตอบ ' + fmtKm(res.km) + ' กม.', '+' + fmt(res.base));
+    addLine(box, res.correct ? 'ตอบถูกอำเภอ' : (res.province ? 'ถูกจังหวัด ✓ · ' : '') + 'ห่างจากคำตอบ ' + fmtKm(res.km) + ' กม.', '+' + fmt(res.base));
     addLine(box, 'รวม ' + fmt(res.base) + ' × ตัวคูณ ' + res.h.toFixed(1), fmt(res.score), true);
   }
   box.appendChild(para('ยิ่งใกล้ยิ่งได้มาก: ห่าง 25 กม. ≈ 846 · 100 กม. ≈ 513 · 300 กม. ≈ 135', 'curve-note'));
-  miniMap($('rv-map'), q.answer, rec.guess);
+  miniMap($('rv-map'), ids, rec.guess, res.near);
   renderFacts(q);
   const last = (G.mode === 'daily' || G.mode === 'room') && G.i + 1 >= G.list.length;
   $('rv-next').textContent = G.mode === 'room' ? (last ? 'ดูผลในห้อง' : 'ข้อต่อไป') : last ? 'ดูสรุปปริศนา' : 'เล่นต่อ';
@@ -898,15 +906,16 @@ function renderSummary(date) {
   const r = rec.results[0] || { timeout: true, score: 0, cards: 1, km: null };
   const no = puzzleNo(date), st = streakDays(doneDays(), bangkokDate());
   $('sum-pill').textContent = 'ปริศนาวันนี้ #' + no + ' · ' + thaiDate(date, true);
-  $('sum-title').textContent = r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ!' : 'ห่าง ' + fmtKm(r.km) + ' กม.';
+  $('sum-title').textContent = r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ!' : r.province ? 'ถูกจังหวัด ✓' : 'ห่าง ' + fmtKm(r.km) + ' กม.';
   countUp($('sum-score'), total);
   const rank = DB.ready && Array.isArray(DB.daily) ? myRank('daily') : null;
   $('sum-sub').textContent = 'จาก 1,000 คะแนน' + (rank ? ' · อันดับวันนี้ ' + rank : '');
   const box = $('sum-cats'); box.innerHTML = '';
   const line = (a, b, cls) => { const d = document.createElement('div'); d.className = 'ln'; const x = document.createElement('b'); x.textContent = b; if (cls) x.className = cls; d.append(Object.assign(document.createElement('span'), { textContent: a }), x); box.appendChild(d); };
   const q0 = QS.find(x => x.id === r.qid);
-  line(r.topic || 'คำตอบ', q0 ? placeLine(q0.answer) : '–');
-  line('ผลของคุณ', distanceMark(r) + ' ' + (r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : 'ห่าง ' + fmtKm(r.km) + ' กม.'));
+  const n0 = q0 ? acceptedIds(q0).filter(id => DIST[id]).length - 1 : 0;
+  line(r.topic || 'คำตอบ', q0 ? placeLine(q0.answer) + (n0 > 0 ? ' และอีก ' + n0 + ' อำเภอ' : '') : '–');
+  line('ผลของคุณ', distanceMark(r) + ' ' + (r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : (r.province ? 'ถูกจังหวัด ✓ · ' : '') + 'ห่าง ' + fmtKm(r.km) + ' กม.'));
   line('การ์ดที่เปิด', (r.cards || 1) + ' ใบ · ตัวคูณ ' + multiplierFor(r.cards || 1).toFixed(1));
   line('เล่นต่อเนื่อง', st ? '🔥 ' + st + ' วัน' : '–', st > 1 ? 'streak' : '');
   line('ปริศนาถัดไป', 'พรุ่งนี้ 00:00 น.');

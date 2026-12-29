@@ -3,6 +3,9 @@
 // score = round(base × h)
 //   base = 1000 when the guessed district is the answer, otherwise 1000 × e^(−km / 150) (capped at 999)
 //          km = great-circle distance between the two districts' anchor points (inside each district)
+//   A place that spans a district line lists the others in question.also: each counts as the answer, and a
+//   wrong guess is measured to the nearest of them. result.province = the guess shares a province with one of
+//   them (shown as "ถูกจังหวัด ✓"; it does not change the score).
 //   h    = 1.0 / 0.8 / 0.6 / 0.4 for 1 / 2 / 3 / 4 cards opened · timeout = 0
 
 const MULTIPLIERS = [1.0, 0.8, 0.6, 0.4];      // cards opened: 1 (free), 2, 3, 4
@@ -31,16 +34,34 @@ function distanceBase(km) {
   return Math.min(CORRECT_BASE - 1, Math.round(CORRECT_BASE * Math.exp(-km / DISTANCE_SCALE_KM)));
 }
 
-// One answered question → score breakdown. districts: { [id]: { ll: [lat, lon], … } }
+const ALSO_MAX = 5;                             // extra accepted districts per question
+// The answer first, then question.also (strings, no repeats, at most ALSO_MAX).
+function acceptedIds(question) {
+  const out = [question.answer];
+  for (const id of Array.isArray(question.also) ? question.also : []) {
+    if (typeof id === 'string' && id && !out.includes(id) && out.length <= ALSO_MAX) out.push(id);
+  }
+  return out;
+}
+// One answered question → score breakdown. districts: { [id]: { ll: [lat, lon], p: province id, … } }
+// near = the accepted district the result is measured to (the one guessed when correct).
 function scoreAnswer({ question, guessId, cardsOpened, timedOut, districts }) {
   const h = multiplierFor(cardsOpened);
-  if (timedOut || !guessId) return { correct: false, timeout: true, h, base: 0, score: 0, km: null };
-  if (guessId === question.answer) return { correct: true, timeout: false, h, base: CORRECT_BASE, score: Math.round(CORRECT_BASE * h), km: 0 };
-  const g = districts[guessId], a = districts[question.answer];
-  if (!g || !a) return { correct: false, timeout: false, h, base: 0, score: 0, km: null };
-  const km = haversineKm(g.ll, a.ll);
+  if (timedOut || !guessId) return { correct: false, timeout: true, province: false, h, base: 0, score: 0, km: null, near: null };
+  const ids = acceptedIds(question);
+  if (ids.includes(guessId)) return { correct: true, timeout: false, province: true, h, base: CORRECT_BASE, score: Math.round(CORRECT_BASE * h), km: 0, near: guessId };
+  const g = districts[guessId];
+  let near = null, km = Infinity;
+  for (const id of ids) {
+    const a = districts[id];
+    if (!g || !a) continue;
+    const d = haversineKm(g.ll, a.ll);
+    if (d < km) { km = d; near = id; }
+  }
+  if (near == null) return { correct: false, timeout: false, province: false, h, base: 0, score: 0, km: null, near: null };
+  const province = !!g.p && ids.some(id => districts[id] && districts[id].p === g.p);
   const base = distanceBase(km);
-  return { correct: false, timeout: false, h, base, score: Math.round(base * h), km };
+  return { correct: false, timeout: false, province, h, base, score: Math.round(base * h), km, near };
 }
 
 const fmtKm = km => km == null ? '–' : km < 10 ? km.toFixed(1) : Math.round(km).toLocaleString('en-US');
@@ -102,7 +123,7 @@ function shareText({ dateLabel, total, max, results, url }) {
 // Daily puzzle share: colours only, never the answer. 🟦 = a clue card opened, ⬜ = left closed.
 function dailyShareText({ no, dateLabel, result, cardsTotal, streak, url }) {
   const r = result;
-  const what = r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : 'ห่าง ' + fmtKm(r.km) + ' กม.';
+  const what = r.timeout ? 'หมดเวลา' : r.correct ? 'ถูกอำเภอ' : (r.province ? 'ถูกจังหวัด ✓ ' : '') + 'ห่าง ' + fmtKm(r.km) + ' กม.';
   const cards = Array.from({ length: cardsTotal || 4 }, (_, i) => (i < (r.cards || 1) ? '🟦' : '⬜')).join('');
   return 'ออลไทย #' + no + ' · ' + dateLabel + '\n' +
     distanceMark(r) + ' ' + what + ' · ' + (r.score || 0).toLocaleString('en-US') + '/1,000\n' +
@@ -158,6 +179,6 @@ function cleanNickname(raw) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { MULTIPLIERS, DAILY_COUNT, ROOM_COUNT, DISTANCE_SCALE_KM, multiplierFor, haversineKm, distanceBase, scoreAnswer, fmtKm, bangkokDate, dayIndex,
+  module.exports = { MULTIPLIERS, DAILY_COUNT, ROOM_COUNT, DISTANCE_SCALE_KM, ALSO_MAX, multiplierFor, haversineKm, distanceBase, acceptedIds, scoreAnswer, fmtKm, bangkokDate, dayIndex,
     puzzleNo, streakDays, dailySet, distanceMark, shareText, dailyShareText, rankDaily, rankRoom, rankUnlimited, cleanNickname, matchDistricts };
 }

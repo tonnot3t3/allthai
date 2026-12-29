@@ -377,3 +377,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
 .streak { color: #B5541B; font-weight: 600; }
 
 .rm-code .btn { white-space: nowrap; }
+
+/* ถูกจังหวัด ✓ + อำเภอที่นับว่าถูกด้วย (ตอนเฉลย) */
+.rv-provok { display: inline-block; margin-top: 10px; padding: 4px 14px; border-radius: 999px; background: var(--rice-soft); color: var(--rice-deep); font-weight: 600; font-size: 15px; animation: pop .35s ease-out both; }
+.rv-provok[hidden], .rv-also[hidden] { display: none; }
+.rv-also { margin-top: 6px; font-size: 14px; color: var(--muted); line-height: 1.5; }

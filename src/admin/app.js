@@ -292,7 +292,7 @@ function viewQuestions(main) {
       const st = q.status === 'published' && !q.verified_by ? chip('เผยแพร่ · ยังไม่ตรวจ', 'warn') : chip(STATUS_TH[q.status] || q.status, q.status === 'published' ? 'pub' : '');
       table.append(h('tr', { class: 'click', tabindex: 0, onclick: () => openEditor(clone(q), false), onkeydown: e => { if (e.key === 'Enter') openEditor(clone(q), false); } },
         h('td', {}, h('code', { text: q.id })), h('td', { text: q.category }), h('td', {}, q.topic || '(ยังไม่ตั้งหัวข้อ)', todays.has(q.id) ? [' ', chip('วันนี้', 'today')] : null),
-        h('td', { text: placeName(q.answer) }), h('td', {}, st), h('td', { text: q.verified_by ? '✓' : '–', title: q.verified_by ? q.verified_by + ' · ' + thTime(q.verified_at) : '' }),
+        h('td', { text: placeName(q.answer) + (alsoOf(q).length ? ' +' + alsoOf(q).length : ''), title: alsoOf(q).length ? 'นับว่าถูกด้วย: ' + alsoOf(q).map(placeName).join(', ') : null }), h('td', {}, st), h('td', { text: q.verified_by ? '✓' : '–', title: q.verified_by ? q.verified_by + ' · ' + thTime(q.verified_at) : '' }),
         h('td', { class: 'ad-small ad-muted', text: thTime(q.updated_at) })));
     });
     if (!rows.length) table.append(h('tr', {}, h('td', { colspan: 7, class: 'ad-empty', text: 'ไม่มีคำถามตามตัวกรองนี้' })));
@@ -359,9 +359,13 @@ function touch(content) {
   if (content && q.verified_by) { q.verified_by = null; q.verified_at = null; A.E.stale = true; }
   renderAside();
 }
+// Extra districts that also count as the answer (a place on a district line), known to the map, not the answer itself.
+const alsoOf = q => acceptedIds(q).slice(1).filter(id => A.dist[id]);
 function buildQuestion() {
   const E = A.E, q = clone(E.q);
   delete q.similar; delete q.similar_reasons; delete q._prov;
+  const also = alsoOf(q);
+  if (also.length) q.also = also; else delete q.also;
   q.reveal.facts = {};
   E.facts.forEach(([k, v]) => { if (String(k).trim()) q.reveal.facts[String(k).trim()] = String(v || '').trim(); });
   q.reveal.sources = E.sources.filter(s => (s.url || '').trim() || (s.title || '').trim()).map(s => ({ title: (s.title || '').trim() || s.url.trim(), url: (s.url || '').trim() }));
@@ -412,20 +416,47 @@ function secBasics() {
     prof.textContent = d ? 'คำตอบ: ' + placeName(q.answer) + ' · จุดวัดระยะ ' + d.ll[0].toFixed(3) + ', ' + d.ll[1].toFixed(3) + ' (ผู้เล่นได้คะแนนตามระยะจากอำเภอที่ตอบถึงจุดนี้)' : 'เลือกจังหวัดแล้วเลือกอำเภอ/เขตที่สถานที่ตั้งอยู่';
   };
   drawProf();
-  const pickDist = v => { q.answer = v; drawProf(); touch(true); };
+  // นับว่าถูกด้วย: for a place that spans district lines (a park, a long beach). Players who pick one of these get
+  // the full score; a wrong pick is measured to the nearest of them.
+  const alsoBox = h('div', { class: 'ad-also' });
+  let aProv = E.prov || '';
+  const drawAlso = () => {
+    const list = alsoOf(q);
+    if (list.length) q.also = list; else delete q.also;
+    alsoBox.innerHTML = '';
+    const chips = h('div', { class: 'ad-also-chips' }, list.length ? list.map(id => h('span', { class: 'ad-chip' }, placeName(id),
+      h('button', { type: 'button', class: 'ad-x', 'aria-label': 'เอาออก ' + placeName(id), onclick: () => { q.also = list.filter(x => x !== id); drawAlso(); touch(true); } }, '×')))
+      : h('span', { class: 'ad-muted ad-small', text: 'ไม่มี (คำตอบมีอำเภอเดียว)' }));
+    let aDist = sel(distOptions(aProv), '', () => {});
+    const aProvSel = sel(provOptions(), aProv, v => { aProv = v; const f = sel(distOptions(v), '', () => {}); aDist.replaceWith(f); aDist = f; });
+    aProvSel.setAttribute('aria-label', 'จังหวัดของอำเภอที่นับว่าถูกด้วย');
+    aDist.setAttribute('aria-label', 'อำเภอ/เขตที่นับว่าถูกด้วย');
+    const add = btn('เพิ่ม', () => {
+      const id = aDist.value;
+      if (!A.dist[id]) { toast('เลือกอำเภอ/เขตก่อน'); return; }
+      if (id === q.answer || list.includes(id)) { toast('อำเภอนี้นับว่าถูกอยู่แล้ว'); return; }
+      if (list.length >= ALSO_MAX) { toast('ใส่ได้สูงสุด ' + ALSO_MAX + ' อำเภอ'); return; }
+      q.also = list.concat(id); drawAlso(); touch(true);
+    }, 'sm');
+    alsoBox.append(h('label', { text: 'นับว่าถูกด้วย (ไม่บังคับ)' }), chips,
+      h('div', { class: 'ad-also-add' }, aProvSel, aDist, add),
+      h('span', { class: 'ad-help', text: 'ใช้เมื่อสถานที่อยู่คร่อมหลายอำเภอ เช่น อุทยานหรือหาดยาว · ตอบอำเภอเหล่านี้ได้เต็ม ตอบผิดวัดระยะถึงอำเภอที่ใกล้ที่สุด · ใส่ได้ ' + ALSO_MAX + ' อำเภอ' }));
+  };
+  const pickDist = v => { q.answer = v; drawProf(); drawAlso(); touch(true); };
   let distSel = sel(distOptions(E.prov), q.answer, pickDist);
   const provSel = sel(provOptions(), E.prov, v => {
     E.prov = v; q.answer = '';
     const fresh = sel(distOptions(v), '', pickDist);
     distSel.replaceWith(fresh); distSel = fresh; drawProf(); touch(true);
   });
+  drawAlso();
   const ref = q.cards[0].submission_id ? A.subs.find(s => s.id === q.cards[0].submission_id) : null;
   return h('section', { class: 'ad-card ad-sec' }, h('header', {}, h('h3', { text: 'ข้อมูลหลัก' })),
     h('div', { class: 'ad-grid3' },
       field('หัวข้อ (ชื่อสถานที่)', inp(q.topic, v => { q.topic = v; touch(true); }, { maxlength: 80, placeholder: 'เช่น ภูทับเบิก' })),
       field('คำตอบ: จังหวัด', provSel),
       h('div', { class: 'ad-field' }, h('label', { text: 'คำตอบ: อำเภอ/เขต' }), distSel)),
-    prof,
+    prof, alsoBox,
     ref ? h('div', { class: 'ad-ref' }, 'จากภาพผู้เล่น “' + (ref.title || '') + '”' + (ref.description ? '\nผู้ส่งเล่าว่า: ' + ref.description : '') + (ref.taken_at ? '\nถ่ายเมื่อ: ' + ref.taken_at : '') + '\nใช้เป็นข้อมูลตั้งต้นเท่านั้น ข้อเท็จจริงในเฉลยต้องมีแหล่งที่มาที่ตรวจได้') : null);
 }
 function secMainImage() {

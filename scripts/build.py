@@ -128,7 +128,7 @@ window.ALLTHAI_CONFIG = {
 };
 """
 # fields the game reads; internal notes stay out of the claude.ai app (anyone who opens it can read its files)
-Q_KEEP = ('id', 'category', 'topic', 'answer', 'cards', 'reveal', 'status', 'verified_by', 'verified_at', 'schedule_date', 'published_at')
+Q_KEEP = ('id', 'category', 'topic', 'answer', 'also', 'cards', 'reveal', 'status', 'verified_by', 'verified_at', 'schedule_date', 'published_at')
 
 
 def claude_questions():

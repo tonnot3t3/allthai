@@ -96,4 +96,31 @@ for (const x of Qs.questions) assert.ok(D[x.answer], 'answer district exists for
   assert.deepStrictEqual(S.matchDistricts(L, 'อ.จอมทอง จ.เชียงใหม่').map(d => d.id), ['b']);
   assert.strictEqual(S.matchDistricts(L, 'จอมทอง').length, 2);
 }
+{ // province flag + places that span district lines (question.also)
+  const D = {
+    A1: { ll: [14.00, 100.00], p: 'pa' }, A2: { ll: [14.30, 100.00], p: 'pa' },   // same province, ~33 km apart
+    B1: { ll: [14.60, 100.00], p: 'pb' }, C1: { ll: [16.00, 100.00], p: 'pc' }
+  };
+  const run = (q, g, extra) => S.scoreAnswer(Object.assign({ question: q, guessId: g, cardsOpened: 1, timedOut: false, districts: D }, extra || {}));
+  const q1 = { answer: 'A1' };
+  let r = run(q1, 'A2');
+  assert.strictEqual(r.correct, false); assert.strictEqual(r.province, true); assert.strictEqual(r.near, 'A1');
+  assert.ok(r.km > 30 && r.km < 36 && r.score === S.distanceBase(r.km));
+  r = run(q1, 'B1'); assert.strictEqual(r.province, false);
+  r = run(q1, 'A1'); assert.strictEqual(r.correct, true); assert.strictEqual(r.province, true); assert.strictEqual(r.score, 1000);
+  r = run(q1, null, { timedOut: true }); assert.strictEqual(r.province, false); assert.strictEqual(r.score, 0);
+  r = run(q1, 'ZZ'); assert.strictEqual(r.score, 0); assert.strictEqual(r.province, false);       // unknown district
+  // also: the other side of the line counts as correct; a wrong guess is measured to the nearest one
+  const q2 = { answer: 'A1', also: ['B1', 'B1', 'A1', 42, ''] };
+  assert.deepStrictEqual(S.acceptedIds(q2), ['A1', 'B1']);
+  r = run(q2, 'B1'); assert.strictEqual(r.correct, true); assert.strictEqual(r.near, 'B1'); assert.strictEqual(r.score, 1000);
+  r = run(q2, 'C1'); assert.strictEqual(r.near, 'B1');
+  assert.ok(Math.abs(r.km - S.haversineKm(D.C1.ll, D.B1.ll)) < 1e-9 && r.km < S.haversineKm(D.C1.ll, D.A1.ll));
+  r = run(q2, 'A2'); assert.strictEqual(r.province, true);
+  r = run({ answer: 'C1', also: ['B1'] }, 'A2'); assert.strictEqual(r.province, false);
+  assert.strictEqual(S.acceptedIds({ answer: 'x', also: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }).length, 1 + S.ALSO_MAX);
+  // share text says ถูกจังหวัด without naming it
+  const t = S.dailyShareText({ no: 3, dateLabel: '31 ธ.ค.', result: { correct: false, province: true, km: 33.4, score: 800, cards: 1 }, cardsTotal: 4, streak: 0, url: '' });
+  assert.ok(t.includes('🟩') === false && t.includes('🟨 ถูกจังหวัด ✓ ห่าง 33 กม. · 800/1,000'), t);
+}
 console.log('ALL TESTS PASSED');

@@ -6,6 +6,7 @@ Checks dist/claude (the claude.ai app) against a mocked artifact runtime (db + u
 4. duel 1v1: owner + invited viewer are matched, play the same 5 questions, standings agree
 5. friends room: create → join by code → host starts → pause/resume keeps opened cards → results; bad code
 6. owner unlimited → shared unlimited doc; credits
+7. ถูกจังหวัด ✓ (right province, wrong district) and questions whose place spans districts (question.also)
 no console errors anywhere."""
 import asyncio, json, os, re, subprocess, sys, time, urllib.request
 from playwright.async_api import async_playwright
@@ -19,11 +20,30 @@ SHOTS = os.path.join(HERE, 'shots'); os.makedirs(SHOTS, exist_ok=True)
 QJ = json.load(open(os.path.join(SITE, 'data/questions.json'), encoding='utf-8'))['questions']
 BY_SRC = {q['cards'][0]['src']: q for q in QJ}
 N = min(5, len(QJ))                       # questions per room game
+import datetime
+_today = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=7)).date()
+NO = (_today - datetime.date(2026, 12, 29)).days + 1   # ปริศนาวันนี้ #NO (#1 = 29 ธ.ค. 2569, Bangkok time)
 MAP = json.load(open(os.path.join(SITE, 'data/map.json'), encoding='utf-8'))
 DIST = {d['id']: d for d in MAP['districts']}
 PROV_TH = {p['id']: p['name_th'] for p in json.load(open(os.path.join(SITE, 'data/provinces.json'), encoding='utf-8'))['provinces']}
 FAR = {'bangkok': next(d['id'] for d in MAP['districts'] if d['n'] == 'เมืองเชียงราย')}
 MOCK = open(os.path.join(HERE, 'mock_claude.js'), encoding='utf-8').read()
+
+def hav(a, b):
+    import math
+    r = math.radians
+    s = math.sin((r(b[0]) - r(a[0])) / 2) ** 2 + math.cos(r(a[0])) * math.cos(r(b[0])) * math.sin((r(b[1]) - r(a[1])) / 2) ** 2
+    return 2 * 6371.0088 * math.asin(min(1, math.sqrt(s)))
+# for test 7: each question also accepts the nearest district across the province line; SAME = a wrong district in the right province
+ALT, SAME = {}, {}
+for _q in QJ:
+    _a = DIST[_q['answer']]
+    ALT[_q['id']] = min((d for d in MAP['districts'] if d['p'] != _a['p']), key=lambda d: hav(_a['ll'], d['ll']))['id']
+    SAME[_q['id']] = min((d for d in MAP['districts'] if d['p'] == _a['p'] and d['id'] != _a['id']), key=lambda d: hav(_a['ll'], d['ll']))['id']
+_raw = json.load(open(os.path.join(SITE, 'data/questions.json'), encoding='utf-8'))
+for _q in _raw['questions']:
+    _q['also'] = [ALT[_q['id']]]
+QJ_ALSO = json.dumps(_raw, ensure_ascii=False).encode('utf-8')
 def _photo():  # stand-in for remote photos (Wikimedia) so pages never reach the network
     import io
     from PIL import Image
@@ -79,8 +99,10 @@ async def answer(page, correct, tap=False):
 async def wait_for(page, sel, ms=8000):
     await page.wait_for_selector(sel, state='visible', timeout=ms)
 
-async def new_page(browser, tag, mock):
+async def new_page(browser, tag, mock, questions=None):
     ctx = await browser.new_context(locale='th-TH', timezone_id='Asia/Bangkok', viewport={'width': 390, 'height': 844})
+    if questions is not None:   # serve a changed questions.json (e.g. with `also`) instead of the built one
+        await ctx.route('**/data/questions.json*', lambda r: r.fulfill(status=200, content_type='application/json', body=questions))
     await ctx.route('https://fonts.googleapis.com/**', lambda r: r.fulfill(status=200, content_type='text/css', body=''))
     await ctx.route('https://*.wikimedia.org/**', lambda r: r.fulfill(status=200, content_type='image/jpeg', body=PHOTO))
     await ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=BASE.rstrip('/'))
@@ -117,7 +139,7 @@ async def main():
             a = own.locator('#btn-submit')
             check(await a.evaluate('e => e.tagName') == 'A' and await a.get_attribute('href') == 'https://tonnot3t3.github.io/allthai/#submit'
                   and await a.get_attribute('target') == '_blank', 'photo tile links to the real site')
-            check((await own.text_content('#daily-title')).strip() == 'ปริศนาวันนี้ #1', 'puzzle number on home')
+            check((await own.text_content('#daily-title')).strip() == 'ปริศนาวันนี้ #%d' % NO, 'puzzle number on home')
             check((await own.text_content('#daily-badge')).strip() == 'เล่นเลย', 'daily badge before playing')
             await wait_for(own, '#online-row', 3000)
             check(await own.is_hidden('#online-note'), 'online row shown once the room connects')
@@ -125,7 +147,7 @@ async def main():
             await shot(own, 'c01-home.png')
             await own.click('#btn-daily'); await own.wait_for_timeout(400)
             qq = await current_q(own)
-            check((await own.text_content('#q-pill')).strip() == 'ปริศนาวันนี้ #1', 'question pill shows the puzzle number')
+            check((await own.text_content('#q-pill')).strip() == 'ปริศนาวันนี้ #%d' % NO, 'question pill shows the puzzle number')
             await shot(own, 'c02-question.png')
             await own.click('#q-go'); await own.wait_for_timeout(400)
             d = DIST[qq['answer']]
@@ -148,13 +170,13 @@ async def main():
             check(await own.is_visible('#s-summary'), 'summary after the one question')
             check((await own.text_content('#sum-title')).strip() == 'ถูกอำเภอ!', 'summary title')
             share = await own.text_content('#share-text')
-            check(share.startswith('ออลไทย #1') and '🎯' in share and 'การ์ด 🟦⬜' in share, 'share text: ' + share.replace('\n', ' | '))
+            check(share.startswith('ออลไทย #%d' % NO) and '🎯' in share and 'การ์ด 🟦⬜' in share, 'share text: ' + share.replace('\n', ' | '))
             check(d['n'] not in share and qq['topic'] not in share, 'share text does not reveal the answer')
             await shot(own, 'c04-summary.png')
             await own.wait_for_timeout(1500)
             st = dump()
             dd = st.get('daily/u-owner')
-            check(dd and dd['score'] == 1000 and dd['no'] == 1 and dd['name'] == 'เจ้าของ' and len(dd['scores']) == 1, 'shared daily doc: %s' % dd)
+            check(dd and dd['score'] == 1000 and dd['no'] == NO and dd['name'] == 'เจ้าของ' and len(dd['scores']) == 1, 'shared daily doc: %s' % dd)
             s = st.get('stats/u-owner') or {}
             check(len(s.get('answers', {})) == 1 and s.get('dailyFinished'), 'test metrics written')
             await own.click('#sum-board') if await own.locator('#sum-board').count() else await own.click('#sum-home')
@@ -162,7 +184,7 @@ async def main():
                 await own.click('#btn-board')
             await own.wait_for_timeout(800)
             check('shared' in (await own.get_attribute('#b-src', 'class') or ''), 'leaderboard reads the shared store')
-            check('เจ้าของ' in await own.text_content('#b-table') and 'ปริศนาวันนี้ #1' in await own.text_content('#b-rule'), 'owner row + puzzle rule on the board')
+            check('เจ้าของ' in await own.text_content('#b-table') and ('ปริศนาวันนี้ #%d' % NO) in await own.text_content('#b-rule'), 'owner row + puzzle rule on the board')
             await own.click('#b-back'); await own.wait_for_timeout(200)
             check('เล่นแล้ว 1,000 คะแนน' in await own.text_content('#daily-sub') and (await own.text_content('#daily-badge')).strip() == 'ดูผล', 'home shows today is done')
 
@@ -257,6 +279,44 @@ async def main():
             check(await vw.is_visible('#s-online') and 'ไม่พบห้อง ZZZZZ' in await vw.text_content('#on-msg'), 'unknown code → not found')
             await own.click('#rm-leave'); await own.locator('#modal button.primary').click(); await own.wait_for_timeout(200)
             await own.click('#on-back'); await own.wait_for_timeout(200)
+
+            print('7. ถูกจังหวัด ✓ + อำเภอที่นับว่าถูกด้วย')
+            pg = await new_page(b, '[also]', {'signedOut': True}, questions=QJ_ALSO)
+            await pg.click('#btn-daily'); await pg.wait_for_timeout(400)
+            q7 = await current_q(pg); a7 = DIST[q7['answer']]; alt7 = DIST[ALT[q7['id']]]
+            await pg.click('#q-go'); await pg.wait_for_timeout(350)
+            await typed(pg, SAME[q7['id']])
+            await pg.click('#a-confirm'); await pg.wait_for_timeout(1300)
+            check(await pg.is_visible('#rv-provok') and (await pg.text_content('#rv-provok')).strip() == 'ถูกจังหวัด ✓', 'right province, wrong district → ถูกจังหวัด ✓')
+            check('ถูกจังหวัด ✓ · ห่างจากคำตอบ' in await pg.text_content('#rv-lines'), 'breakdown line says ถูกจังหวัด')
+            check(await pg.is_visible('#rv-also') and alt7['n'] in await pg.text_content('#rv-also'), 'extra accepted district listed: ' + await pg.text_content('#rv-also'))
+            check(await pg.locator('#rv-map path.is-answer').count() == 2, 'mini map lights both accepted districts')
+            await shot(pg, 'c10-provok.png')
+            await pg.click('#rv-next'); await pg.wait_for_timeout(500)
+            check((await pg.text_content('#sum-title')).strip() == 'ถูกจังหวัด ✓', 'summary title says ถูกจังหวัด ✓')
+            check('และอีก 1 อำเภอ' in await pg.text_content('#sum-cats'), 'summary notes the extra accepted district')
+            share = await pg.text_content('#share-text')
+            check('ถูกจังหวัด ✓' in share and a7['n'] not in share and PROV_TH.get(a7['p'], '~') not in share, 'share: ' + share.replace('\n', ' | '))
+            await pg.click('#sum-home'); await pg.wait_for_timeout(300)
+            await pg.click('#btn-unl'); await pg.wait_for_timeout(400)
+            q8 = await current_q(pg)
+            await pg.click('#q-go'); await pg.wait_for_timeout(350)
+            await typed(pg, ALT[q8['id']])
+            await pg.click('#a-confirm'); await pg.wait_for_timeout(1200)
+            check((await pg.text_content('#rv-km')).strip() == 'ถูกอำเภอ' and 'นับว่าถูก' in await pg.text_content('#rv-you'), 'the district across the line counts as correct: ' + await pg.text_content('#rv-you'))
+            check(await pg.is_hidden('#rv-provok'), 'no ถูกจังหวัด chip on a correct answer')
+            await shot(pg, 'c11-also-correct.png')
+            await pg.click('#rv-next'); await pg.wait_for_timeout(400)
+            q9 = await current_q(pg); far = wrong_for(q9)
+            if DIST[far]['p'] in (DIST[q9['answer']]['p'], DIST[ALT[q9['id']]]['p']): far = 'TH1001' if DIST[q9['answer']]['p'] != 'bangkok' else FAR['bangkok']
+            await pg.click('#q-go'); await pg.wait_for_timeout(350)
+            await typed(pg, far)
+            await pg.click('#a-confirm'); await pg.wait_for_timeout(1200)
+            near = min((q9['answer'], ALT[q9['id']]), key=lambda i: hav(DIST[far]['ll'], DIST[i]['ll']))
+            km = hav(DIST[far]['ll'], DIST[near]['ll'])
+            shown = (await pg.text_content('#rv-km')).strip()
+            check(await pg.is_hidden('#rv-provok') and shown == '{:,} กม.'.format(round(km)) if km >= 10 else True, 'wrong province: no chip, distance to the nearest accepted district (%s, expected %.0f กม.)' % (shown, km))
+            check('ถึงอำเภอที่ถูกที่ใกล้ที่สุด' in await pg.text_content('#rv-km-sub'), 'distance note names the nearest accepted district')
 
             print('6. owner unlimited → shared unlimited doc; credits')
             await own.click('#btn-unl'); await own.wait_for_timeout(400)

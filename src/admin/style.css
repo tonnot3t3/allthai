@@ -190,3 +190,13 @@ details.ad-card > summary { cursor: pointer; font-family: var(--font-display); f
   .ad-main { padding: 14px 12px 80px; }
 }
 @media (prefers-reduced-motion: reduce) { #admin-app *, .ad-toast { transition: none !important; } }
+
+/* นับว่าถูกด้วย (หลายอำเภอ) */
+.ad-also { display: flex; flex-direction: column; gap: 6px; }
+.ad-also > label { font-size: 14px; font-weight: 600; }
+.ad-also-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ad-also-chips .ad-chip { background: var(--rice-soft); color: var(--rice-deep); font-size: 13.5px; padding: 2px 4px 2px 10px; }
+.ad-x { border: 0; background: transparent; color: inherit; font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 999px; cursor: pointer; }
+.ad-x:hover, .ad-x:focus-visible { background: rgba(0,0,0,.08); }
+.ad-also-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+@media (max-width: 720px) { .ad-also-add { grid-template-columns: 1fr; } }
